@@ -1,0 +1,62 @@
+name: Build Quizz Cleaner iPhone IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install xcodegen
+
+      - name: Locate project.yml & Generate Xcode Project
+        run: |
+          PROJ_FILE=$(find . -maxdepth 3 -name "project.yml" | head -n 1)
+          PROJ_DIR=$(dirname "$PROJ_FILE")
+          echo "PROJ_DIR=$PROJ_DIR" >> $GITHUB_ENV
+          cd "$PROJ_DIR"
+          xcodegen generate
+
+      - name: Build Unsigned Release .app
+        run: |
+          cd "$PROJ_DIR"
+          xcodebuild \
+            -project QuizzCleaner.xcodeproj \
+            -scheme QuizzCleaner \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+      - name: Package QuizzCleaner.ipa
+        run: |
+          cd "$PROJ_DIR"
+          mkdir -p build/ipa/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/QuizzCleaner.app build/ipa/Payload/
+          cd build/ipa
+          zip -r -9 QuizzCleaner.ipa Payload
+          ls -lh QuizzCleaner.ipa
+
+      - name: Upload QuizzCleaner.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuizzCleaner-IPA
+          path: "**/build/ipa/QuizzCleaner.ipa"
+          retention-days: 30
+
