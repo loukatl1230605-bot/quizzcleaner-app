@@ -1,0 +1,580 @@
+import SwiftUI
+import UIKit
+
+struct SystemToolsView: View {
+    @ObservedObject var storageMonitor: StorageMonitorService
+    @ObservedObject var contactsCleaner: ContactsCleanerService
+    @ObservedObject var settings: CleanerSettings
+    let onOpenSettings: () -> Void
+    let onToast: (String, String, Color) -> Void
+
+    @State private var completedGuideIDs: Set<String> = Set(
+        UserDefaults.standard.stringArray(forKey: "qc_completed_guides") ?? []
+    )
+    @State private var expandedGuideID: String? = "unused_apps"
+
+    private let checklistItems: [SystemChecklistItem] = [
+        SystemChecklistItem(
+            id: "unused_apps",
+            title: "Lange ungenutzte Apps finden & auslagern",
+            subtitle: "iOS erlaubt Apps keinen Fremdzugriff — so geht's in 20 Sekunden direkt in iOS",
+            estimatedSavings: "2 – 15 GB",
+            icon: "apps.iphone",
+            tint: StudioColors.indigo,
+            steps: [
+                "Öffne auf dem iPhone die Einstellungen → Allgemein → iPhone-Speicher.",
+                "Tippe oben in der App-Liste auf „Größe“ und stelle um auf „Zuletzt benutzt“.",
+                "Ganz unten stehen Apps, die du monatelang nicht geöffnet hast — tippe auf „App auslagern“ oder „App löschen“.",
+                "Tipp: Aktiviere oben „Unbenutzte Apps auslagern“, damit iOS das künftig automatisch erledigt (deine Daten bleiben dabei erhalten!)."
+            ],
+            deepLinkURL: UIApplication.openSettingsURLString,
+            deepLinkLabel: "iPhone-Einstellungen öffnen"
+        ),
+        SystemChecklistItem(
+            id: "recently_deleted",
+            title: "Papierkorb („Zuletzt gelöscht“) endgültig leeren",
+            subtitle: "Gelöschte Fotos & Dateien bleiben sonst noch 30 Tage auf dem Speicher",
+            estimatedSavings: "0,5 – 10 GB",
+            icon: "trash.circle.fill",
+            tint: StudioColors.ochre,
+            steps: [
+                "Öffne die Apple Fotos-App → scrolle ganz nach unten zu „Zuletzt gelöscht“.",
+                "Entsperre mit Face ID → tippe oben auf „Auswählen“ → unten auf „Alle löschen“.",
+                "Öffne außerdem die Apple Dateien-App → „Zuletzt gelöscht“ und leere auch dort den Papierkorb."
+            ],
+            deepLinkURL: "photos-redirect://",
+            deepLinkLabel: "Fotos-App öffnen"
+        ),
+        SystemChecklistItem(
+            id: "messenger_media",
+            title: "WhatsApp & Telegram Medien-Speicher leeren",
+            subtitle: "Weitergeleitete Videos & Sprachnachrichten belegen oft viele Gigabyte",
+            estimatedSavings: "1 – 12 GB",
+            icon: "message.badge.filled.fill",
+            tint: StudioColors.emerald,
+            steps: [
+                "WhatsApp öffnen → Einstellungen → Speicher und Daten → Speicher verwalten.",
+                "Öffne den Bereich „Größer als 5 MB“ und „Häufig weitergeleitet“ und entferne alte Clips.",
+                "Telegram: Einstellungen → Daten und Speicher → Speichernutzung → Cache leeren."
+            ],
+            deepLinkURL: nil,
+            deepLinkLabel: nil
+        ),
+        SystemChecklistItem(
+            id: "offline_downloads",
+            title: "Offline-Downloads prüfen (Netflix, Spotify, YouTube)",
+            subtitle: "Alte heruntergeladene Filme, Podcasts und Playlists fressen unbemerkt Speicher",
+            estimatedSavings: "1 – 10 GB",
+            icon: "arrow.down.circle.fill",
+            tint: StudioColors.coral,
+            steps: [
+                "Netflix / Disney+ / Prime Video: Im Tab „Downloads“ gesehene Folgen & Filme entfernen.",
+                "Spotify / Apple Music: In den Einstellungen den Cache leeren und alte Offline-Alben abwählen.",
+                "YouTube: Unter „Mein Bereich → Downloads“ alte Videos löschen."
+            ],
+            deepLinkURL: nil,
+            deepLinkLabel: nil
+        ),
+        SystemChecklistItem(
+            id: "safari_cache",
+            title: "Safari-Cache & Website-Daten aufräumen",
+            subtitle: "Befreit den Browser von angesammelten temporären Daten",
+            estimatedSavings: "0,2 – 2 GB",
+            icon: "safari.fill",
+            tint: StudioColors.sky,
+            steps: [
+                "Öffne Einstellungen → Apps → Safari.",
+                "Tippe auf „Verlauf und Website-Daten löschen“ (oder unter „Erweitert → Website-Daten“ nur große Einzel-Webseiten entfernen)."
+            ],
+            deepLinkURL: UIApplication.openSettingsURLString,
+            deepLinkLabel: "iPhone-Einstellungen öffnen"
+        ),
+        SystemChecklistItem(
+            id: "imessage_attachments",
+            title: "Große iMessage-Anhänge löschen",
+            subtitle: "Alte Videos aus SMS/iMessage-Chats separat entfernen",
+            estimatedSavings: "0,5 – 5 GB",
+            icon: "bubble.left.and.bubble.right.fill",
+            tint: StudioColors.plum,
+            steps: [
+                "Öffne Einstellungen → Allgemein → iPhone-Speicher → Nachrichten.",
+                "Tippe auf „Videos“, „Fotos“ oder „Große Anhänge prüfen“ und lösche nicht mehr benötigte Dateien."
+            ],
+            deepLinkURL: UIApplication.openSettingsURLString,
+            deepLinkLabel: "iPhone-Einstellungen öffnen"
+        )
+    ]
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                StudioColors.canvas.ignoresSafeArea()
+
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 18) {
+                        // 1. Papierkorb Quick-Action Card
+                        trashAssistantCard
+
+                        // 2. Real Contacts Cleaner
+                        contactsCleanerCard
+
+                        // 3. Honest iOS Storage & Unused Apps Checklist
+                        systemChecklistSection
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 32)
+                }
+            }
+            .navigationTitle("System & Kontakte")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        onOpenSettings()
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 1. Trash Assistant
+
+    private var trashAssistantCard: some View {
+        StudioCard(padding: 16, cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    CategoryIconBadge(systemName: "trash.slash.fill", tint: StudioColors.ochre, size: 42)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Papierkorb-Assistent")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .foregroundColor(StudioColors.inkPrimary)
+                        Text(storageMonitor.pendingRecentlyDeletedBytes > 0
+                             ? "\(CleanerFormat.bytes(storageMonitor.pendingRecentlyDeletedBytes)) warten in „Zuletzt gelöscht“"
+                             : "Erinnerung für „Zuletzt gelöscht“ in Fotos & Dateien")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundColor(storageMonitor.pendingRecentlyDeletedBytes > 0 ? StudioColors.ochre : StudioColors.inkSecondary)
+                    }
+                    Spacer()
+                }
+
+                Text("iOS sperrt das automatische Leeren von „Zuletzt gelöscht“ für Dritt-Apps, damit nichts versehentlich unwiderruflich weg ist. Mit einem Tippen springst du direkt in die Fotos-App.")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(StudioColors.inkSecondary)
+
+                HStack(spacing: 10) {
+                    Button {
+                        if let url = URL(string: "photos-redirect://") {
+                            UIApplication.shared.open(url)
+                        }
+                    } label: {
+                        Label("Fotos öffnen", systemImage: "arrow.up.forward.app")
+                    }
+                    .buttonStyle(StudioPrimaryButtonStyle(tint: StudioColors.ochre))
+
+                    if storageMonitor.pendingRecentlyDeletedBytes > 0 {
+                        Button("Als geleert markieren") {
+                            CleanerHaptics.success()
+                            storageMonitor.markRecentlyDeletedEmptied()
+                            onToast("checkmark.circle.fill", "Papierkorb-Status zurückgesetzt!", StudioColors.emerald)
+                        }
+                        .buttonStyle(StudioSecondaryButtonStyle())
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 2. Contacts Cleaner
+
+    private var contactsCleanerCard: some View {
+        StudioCard(padding: 16, cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    CategoryIconBadge(systemName: "person.2.fill", tint: StudioColors.teal, size: 42)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Kontakte aufräumen")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .foregroundColor(StudioColors.inkPrimary)
+                        Text(contactsCleaner.hasScanned
+                             ? "\(contactsCleaner.totalContactsCount) geprüft • \(contactsCleaner.totalIssuesCount) Funde"
+                             : "Findet doppelte & leere Einträge im Adressbuch")
+                            .font(.system(size: 12.5))
+                            .foregroundColor(StudioColors.inkSecondary)
+                    }
+                    Spacer()
+
+                    Button {
+                        CleanerHaptics.medium()
+                        Task { await contactsCleaner.requestAccessAndScan() }
+                    } label: {
+                        if contactsCleaner.isScanning {
+                            ProgressView()
+                        } else {
+                            Text(contactsCleaner.hasScanned ? "Neu prüfen" : "Scannen")
+                                .font(.system(size: 13, weight: .bold, design: .rounded))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 8)
+                                .background(Capsule().fill(StudioColors.teal))
+                        }
+                    }
+                    .disabled(contactsCleaner.isScanning)
+                }
+
+                if let msg = contactsCleaner.statusMessage {
+                    Text(msg)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(StudioColors.rose)
+                }
+
+                if contactsCleaner.hasScanned {
+                    if contactsCleaner.duplicateGroups.isEmpty && contactsCleaner.incompleteContacts.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .foregroundColor(StudioColors.emerald)
+                            Text("Dein Adressbuch ist blitzsauber — keine Duplikate gefunden!")
+                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .foregroundColor(StudioColors.emerald)
+                        }
+                        .padding(11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(StudioColors.emerald.opacity(0.10)))
+                    } else {
+                        // Duplicate Contact Groups
+                        if !contactsCleaner.duplicateGroups.isEmpty {
+                            Text("Doppelte Kontakte (\(contactsCleaner.duplicateGroups.count))")
+                                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                .foregroundColor(StudioColors.inkPrimary)
+
+                            ForEach(contactsCleaner.duplicateGroups) { group in
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(group.matchReason)
+                                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                                            .foregroundColor(StudioColors.inkPrimary)
+                                        Text("\(group.contacts.count) Einträge werden sicher zusammengeführt")
+                                            .font(.system(size: 11.5))
+                                            .foregroundColor(StudioColors.inkSecondary)
+                                    }
+                                    Spacer()
+                                    Button("Zusammenführen") {
+                                        Task {
+                                            let ok = await contactsCleaner.mergeDuplicateGroup(group)
+                                            if ok {
+                                                onToast("person.2.fill", "Kontakt sicher zusammengeführt", StudioColors.teal)
+                                            }
+                                        }
+                                    }
+                                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                                    .foregroundColor(StudioColors.teal)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(StudioColors.teal.opacity(0.13)))
+                                }
+                                .padding(10)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(StudioColors.surfaceMuted.opacity(0.65)))
+                            }
+                        }
+
+                        // Incomplete Contacts
+                        if !contactsCleaner.incompleteContacts.isEmpty {
+                            Text("Unvollständige Kontakte (\(contactsCleaner.incompleteContacts.count))")
+                                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                .foregroundColor(StudioColors.inkPrimary)
+                                .padding(.top, 4)
+
+                            ForEach(contactsCleaner.incompleteContacts.prefix(25)) { record in
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(record.fullName.isEmpty ? "(Ohne Namen)" : record.fullName)
+                                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                                            .foregroundColor(StudioColors.inkPrimary)
+                                        Text(record.displaySubtitle)
+                                            .font(.system(size: 11.5))
+                                            .foregroundColor(StudioColors.inkSecondary)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        Task {
+                                            let ok = await contactsCleaner.deleteIncompleteContact(record)
+                                            if ok {
+                                                onToast("trash.fill", "Unvollständigen Kontakt entfernt", StudioColors.emerald)
+                                            }
+                                        }
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundColor(StudioColors.rose)
+                                            .padding(8)
+                                            .background(Circle().fill(StudioColors.rose.opacity(0.12)))
+                                    }
+                                }
+                                .padding(10)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(StudioColors.surfaceMuted.opacity(0.65)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 3. Honest iOS Storage & Unused Apps Checklist
+
+    private var systemChecklistSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("iOS-Speicher Checkliste")
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .foregroundColor(StudioColors.inkPrimary)
+                    Text("Für System-Bereiche & Apps, auf die iOS Dritt-Apps blockiert")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(StudioColors.inkSecondary)
+                }
+                Spacer()
+                Text("\(completedGuideIDs.count)/\(checklistItems.count)")
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(StudioColors.emerald)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(StudioColors.emerald.opacity(0.12)))
+            }
+
+            ForEach(checklistItems) { guide in
+                let isDone = completedGuideIDs.contains(guide.id)
+                let isExpanded = expandedGuideID == guide.id
+
+                StudioCard(padding: 14, cornerRadius: 18) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 12) {
+                            Button {
+                                toggleGuideCompleted(guide.id)
+                            } label: {
+                                Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 22, weight: .semibold))
+                                    .foregroundColor(isDone ? StudioColors.emerald : StudioColors.inkTertiary)
+                            }
+                            .buttonStyle(.plain)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(guide.title)
+                                    .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                    .foregroundColor(isDone ? StudioColors.inkSecondary : StudioColors.inkPrimary)
+                                    .strikethrough(isDone)
+
+                                HStack(spacing: 6) {
+                                    Text("Spart ca. \(guide.estimatedSavings)")
+                                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                        .foregroundColor(guide.tint)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(guide.tint.opacity(0.12)))
+                                }
+                            }
+
+                            Spacer()
+
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(StudioColors.inkTertiary)
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            CleanerHaptics.selection()
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                expandedGuideID = isExpanded ? nil : guide.id
+                            }
+                        }
+
+                        if isExpanded {
+                            Divider().background(StudioColors.hairline)
+
+                            VStack(alignment: .leading, spacing: 7) {
+                                ForEach(Array(guide.steps.enumerated()), id: \.offset) { idx, step in
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Text("\(idx + 1).")
+                                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                            .foregroundColor(guide.tint)
+                                            .frame(width: 18, alignment: .leading)
+                                        Text(step)
+                                            .font(.system(size: 13))
+                                            .foregroundColor(StudioColors.inkSecondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+
+                            if let linkStr = guide.deepLinkURL,
+                               let label = guide.deepLinkLabel,
+                               let url = URL(string: linkStr) {
+                                Button {
+                                    UIApplication.shared.open(url)
+                                } label: {
+                                    Label(label, systemImage: "arrow.up.forward.app")
+                                }
+                                .buttonStyle(StudioSecondaryButtonStyle())
+                                .padding(.top, 4)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func toggleGuideCompleted(_ id: String) {
+        CleanerHaptics.selection()
+        if completedGuideIDs.contains(id) {
+            completedGuideIDs.remove(id)
+        } else {
+            completedGuideIDs.insert(id)
+        }
+        UserDefaults.standard.set(Array(completedGuideIDs), forKey: "qc_completed_guides")
+    }
+}
+
+// MARK: - Settings Sheet
+
+struct CleanerSettingsSheet: View {
+    @ObservedObject var settings: CleanerSettings
+    @ObservedObject var scanner: MediaScannerService
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                StudioColors.canvas.ignoresSafeArea()
+
+                ScrollView {
+                    VStack(spacing: 16) {
+                        // Appearance Picker
+                        StudioCard {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("Erscheinungsbild")
+                                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                                    .foregroundColor(StudioColors.inkPrimary)
+
+                                Picker("Design", selection: $settings.appearance) {
+                                    ForEach(AppearancePreference.allCases) { pref in
+                                        Text(pref.label).tag(pref)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                            }
+                        }
+
+                        // Scan & Safety Preferences
+                        StudioCard {
+                            VStack(alignment: .leading, spacing: 14) {
+                                Text("Scan & Sicherheit")
+                                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                                    .foregroundColor(StudioColors.inkPrimary)
+
+                                Toggle(isOn: $settings.protectFavorites) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Favoriten (❤️) immer schützen")
+                                            .font(.system(size: 14.5, weight: .semibold))
+                                            .foregroundColor(StudioColors.inkPrimary)
+                                        Text("Favorisierte Fotos werden bei „Alle wählen“ niemals markiert.")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(StudioColors.inkSecondary)
+                                    }
+                                }
+                                .tint(StudioColors.emerald)
+
+                                Divider().background(StudioColors.hairline)
+
+                                Toggle(isOn: $settings.thoroughLockscreenScan) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Gründliche Sperrbildschirm-Erkennung")
+                                            .font(.system(size: 14.5, weight: .semibold))
+                                            .foregroundColor(StudioColors.inkPrimary)
+                                        Text("Prüft auch geteilte/gespeicherte Lockscreen-Bilder ohne Screenshot-Tag.")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(StudioColors.inkSecondary)
+                                    }
+                                }
+                                .tint(StudioColors.indigo)
+
+                                Divider().background(StudioColors.hairline)
+
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("„Große Videos“ ab")
+                                            .font(.system(size: 14.5, weight: .semibold))
+                                            .foregroundColor(StudioColors.inkPrimary)
+                                        Text("Mindestgröße für den Videos-Filter")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(StudioColors.inkSecondary)
+                                    }
+                                    Spacer()
+                                    Picker("MB", selection: $settings.minLargeVideoMB) {
+                                        Text("30 MB").tag(30)
+                                        Text("50 MB").tag(50)
+                                        Text("100 MB").tag(100)
+                                        Text("250 MB").tag(250)
+                                    }
+                                    .pickerStyle(.menu)
+                                }
+
+                                Divider().background(StudioColors.hairline)
+
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("„Lange Videos“ ab")
+                                            .font(.system(size: 14.5, weight: .semibold))
+                                            .foregroundColor(StudioColors.inkPrimary)
+                                        Text("Mindestdauer für lange Aufnahmen")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(StudioColors.inkSecondary)
+                                    }
+                                    Spacer()
+                                    Picker("Minuten", selection: $settings.minLongVideoMinutes) {
+                                        Text("1 Min").tag(1)
+                                        Text("3 Min").tag(3)
+                                        Text("5 Min").tag(5)
+                                        Text("10 Min").tag(10)
+                                    }
+                                    .pickerStyle(.menu)
+                                }
+                            }
+                        }
+
+                        // Brand Footer Card
+                        StudioCard {
+                            HStack(spacing: 14) {
+                                QuizzBrandMark(size: 48)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Quizz Cleaner")
+                                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                                        .foregroundColor(StudioColors.inkPrimary)
+                                    Text("Version 1.0 • 100 % lokal, ohne Werbung & ohne Cloud-Upload.")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(StudioColors.inkSecondary)
+                                }
+                                Spacer()
+                            }
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle("Einstellungen")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Fertig") {
+                        dismiss()
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                }
+            }
+        }
+    }
+}
