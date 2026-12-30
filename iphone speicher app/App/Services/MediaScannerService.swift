@@ -151,28 +151,31 @@ final class MediaScannerService: ObservableObject {
         scanProgress = 0.02
         scanPhaseLabel = "Mediathek wird geladen…"
 
-        activeScanTask = Task {
-            if !hasPhotoAccess {
-                let granted = await requestAuthorization()
+        activeScanTask = Task { [weak self] in
+            guard let self else { return }
+            if !self.hasPhotoAccess {
+                let granted = await self.requestAuthorization()
                 if !granted {
-                    isScanning = false
-                    scanPhaseLabel = "Foto-Zugriff erforderlich"
+                    self.isScanning = false
+                    self.scanPhaseLabel = "Foto-Zugriff erforderlich"
                     return
                 }
             }
 
-            let output = await Task.detached(priority: .userInitiated) { [weak self] () -> MediaScanBundle? in
+            let onProgress: @Sendable (Double, String) -> Void = { [weak self] progress, label in
+                Task { @MainActor in
+                    self?.scanProgress = progress
+                    self?.scanPhaseLabel = label
+                }
+            }
+
+            let output = await Task.detached(priority: .userInitiated) { () -> MediaScanBundle? in
                 guard !Task.isCancelled else { return nil }
-                return Self.performFullLibraryScan(
+                return MediaScannerService.performFullLibraryScan(
                     thoroughLockscreen: thoroughLockscreen,
                     minLargeVideoBytes: minLargeVideoBytes,
                     minLongVideoSeconds: minLongVideoSeconds,
-                    progressCallback: { progress, label in
-                        Task { @MainActor [weak self] in
-                            self?.scanProgress = progress
-                            self?.scanPhaseLabel = label
-                        }
-                    }
+                    progressCallback: onProgress
                 )
             }.value
 

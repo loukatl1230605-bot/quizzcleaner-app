@@ -53,6 +53,13 @@ final class VideoCompressorService: ObservableObject {
         progress = 0.04
         statusLabel = "Video wird aus der Mediathek geladen…"
 
+        let onDownloadProgress: @Sendable (Double) -> Void = { [weak self] dlProgress in
+            Task { @MainActor in
+                self?.progress = 0.04 + dlProgress * 0.16
+                self?.statusLabel = "Lade Video aus iCloud (\(Int(dlProgress * 100)) %)…"
+            }
+        }
+
         // Step 1: Request AVAsset from PhotoKit (allows iCloud fetch if needed)
         let avAsset: AVAsset? = await withCheckedContinuation { continuation in
             let options = PHVideoRequestOptions()
@@ -60,10 +67,7 @@ final class VideoCompressorService: ObservableObject {
             options.deliveryMode = .highQualityFormat
             options.isNetworkAccessAllowed = true
             options.progressHandler = { dlProgress, _, _, _ in
-                Task { @MainActor [weak self] in
-                    self?.progress = 0.04 + dlProgress * 0.16
-                    self?.statusLabel = "Lade Video aus iCloud (\(Int(dlProgress * 100)) %)…"
-                }
+                onDownloadProgress(dlProgress)
             }
 
             PHImageManager.default().requestAVAsset(forVideo: item.asset, options: options) { asset, _, _ in
@@ -133,7 +137,7 @@ final class VideoCompressorService: ObservableObject {
 
         // Poll progress smoothly on main runloop
         progressTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            Task { @MainActor in
                 guard let self, let s = self.activeSession else { return }
                 let mapped = 0.20 + Double(s.progress) * 0.78
                 self.progress = min(0.98, max(self.progress, mapped))

@@ -1,0 +1,43 @@
+workflows:
+  quizz-cleaner-ipa:
+    name: Build Quizz Cleaner IPA (iPhone)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Install XcodeGen
+        script: |
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
+
+      - name: Generate Xcode Project & Build Unsigned IPA
+        script: |
+          set -e
+          REPO_ROOT="$PWD"
+          PROJ_FILE=$(find . -maxdepth 3 -name "project.yml" | head -n 1)
+          PROJ_DIR=$(dirname "$PROJ_FILE")
+          echo "Using project directory: $PROJ_DIR"
+          cd "$PROJ_DIR"
+
+          xcodegen generate
+
+          xcodebuild \
+            -project QuizzCleaner.xcodeproj \
+            -scheme QuizzCleaner \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+          mkdir -p "$REPO_ROOT/build/ipa/Payload"
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/QuizzCleaner.app "$REPO_ROOT/build/ipa/Payload/"
+          cd "$REPO_ROOT/build/ipa"
+          zip -r -9 "$REPO_ROOT/build/QuizzCleaner.ipa" Payload
+          ls -lh "$REPO_ROOT/build/QuizzCleaner.ipa"
+
+    artifacts:
+      - build/QuizzCleaner.ipa
