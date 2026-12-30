@@ -228,7 +228,7 @@ struct MediaHubView: View {
                         Spacer()
                     }
 
-                    Text("Erkennt lokal per Vision-KI kurzlebige Fotos wie Zugtickets, QR-Codes, abfotografierte Fernseher, Homescreens, Sperrbildschirme & Kassenbons. Favoriten & echte Porträts bleiben geschützt.")
+                    Text("Durchsucht deine komplette Mediathek lokal per Neural Engine nach Zugtickets, QR-Codes, abfotografierten TVs/Monitoren, Homescreens, Sperrbildschirmen & Zetteln. Favoriten & echte Porträts bleiben geschützt.")
                         .font(.system(size: 12.5))
                         .foregroundColor(StudioColors.inkSecondary)
 
@@ -312,7 +312,7 @@ struct MediaHubView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Echte Unschärfe-Erkennung v2")
+                            Text("Echte Unschärfe-Erkennung")
                                 .font(.system(size: 15, weight: .bold, design: .rounded))
                                 .foregroundColor(StudioColors.inkPrimary)
                             Text("\(scanner.blurryDarkItems.count) Funde • \(CleanerFormat.bytes(scanner.blurryDarkBytes))")

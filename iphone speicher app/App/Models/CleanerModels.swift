@@ -321,6 +321,10 @@ struct ContactPhoneEntry: Identifiable, Hashable {
     let isLikelyMobile: Bool
     let isValidFormat: Bool
     let formatHint: String?
+    let ageOrderHint: String
+    let hasContactPhoto: Bool
+    let hasExtraDetails: Bool
+    let recencyScore: Int // Higher = stronger clues that this entry is newer
 }
 
 struct ContactRecord: Identifiable, Hashable {
@@ -369,25 +373,38 @@ struct PhotoRankResult: Identifiable {
 }
 
 enum FaceAnonymizeStyle: String, CaseIterable, Identifiable {
-    case twirl = "Wirbel"
-    case blur = "Verschwommen"
+    case softBlur = "Sanft"
+    case frosted = "Milchglas"
     case pixel = "Pixel"
+    case twirl = "Wirbel"
+    case bokeh = "Bokeh"
 
     var id: String { rawValue }
 
     var icon: String {
         switch self {
-        case .twirl: return "tornado"
-        case .blur: return "drop.fill"
+        case .softBlur: return "drop.fill"
+        case .frosted: return "snowflake"
         case .pixel: return "squareshape.split.3x3"
+        case .twirl: return "tornado"
+        case .bokeh: return "camera.aperture"
         }
     }
+}
+
+enum FaceBrushMode: String, CaseIterable, Identifiable {
+    case addBlur = "Nachmalen"
+    case eraseBlur = "Radierer"
+
+    var id: String { rawValue }
 }
 
 struct FaceMaskTarget: Identifiable, Equatable {
     let id: UUID
     /// Normalized bounding box in UIImage top-left coordinates (0..1)
     var normalizedRect: CGRect
+    /// Exact anatomical face contour polygon (jawline + forehead curve) in normalized top-left coordinates (0..1)
+    var contourPoints: [CGPoint]
     var isEnabled: Bool
     let isAutoDetected: Bool
 }

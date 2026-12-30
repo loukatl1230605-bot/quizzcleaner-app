@@ -72,7 +72,9 @@ final class ContactsCleanerService: ObservableObject {
                 CNContactFamilyNameKey as CNKeyDescriptor,
                 CNContactOrganizationNameKey as CNKeyDescriptor,
                 CNContactPhoneNumbersKey as CNKeyDescriptor,
-                CNContactEmailAddressesKey as CNKeyDescriptor
+                CNContactEmailAddressesKey as CNKeyDescriptor,
+                CNContactImageDataAvailableKey as CNKeyDescriptor,
+                CNContactBirthdayKey as CNKeyDescriptor
             ]
 
             let request = CNContactFetchRequest(keysToFetch: keys)
@@ -84,12 +86,15 @@ final class ContactsCleanerService: ObservableObject {
                     let nameParts = [contact.givenName, contact.familyName]
                         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                         .filter { !$0.isEmpty }
-                    let fullName = nameParts.isEmpty
-                        ? contact.organizationName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        : nameParts.joined(separator: " ")
+                    let orgName = contact.organizationName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let fullName = nameParts.isEmpty ? orgName : nameParts.joined(separator: " ")
 
                     let phones = contact.phoneNumbers.map { $0.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
                     let emails = contact.emailAddresses.map { ($0.value as String).trimmingCharacters(in: .whitespacesAndNewlines) }
+
+                    let hasPhoto = contact.imageDataAvailable
+                    let hasExtra = !emails.isEmpty || contact.birthday != nil || (!orgName.isEmpty && !nameParts.isEmpty)
+                    let phoneCountOnCard = contact.phoneNumbers.count
 
                     allRecords.append(ContactRecord(
                         id: contact.identifier,
@@ -104,8 +109,38 @@ final class ContactsCleanerService: ObservableObject {
                         let norm = Self.normalizePhone(raw)
                         let intl = Self.toInternationalDigits(raw)
                         let validation = Self.validatePhone(raw: raw, normalized: norm)
+                        let isMobile = Self.isLikelyMobileNumber(normalized: norm)
                         let localizedLabel = CNLabeledValue<NSString>.localizedString(forLabel: labeled.label ?? "")
                         let cleanLabel = localizedLabel.isEmpty ? "Telefon" : localizedLabel
+
+                        let hasIntlPrefix = raw.hasPrefix("+")
+                        var recency = 0
+                        if phoneCountOnCard >= 2 {
+                            recency += idx * 24
+                        }
+                        if hasPhoto { recency += 22 }
+                        if hasExtra { recency += 14 }
+                        if hasIntlPrefix { recency += 12 }
+                        if isMobile { recency += 8 }
+                        if !validation.isValid { recency -= 30 }
+
+                        let ageHint: String
+                        if phoneCountOnCard >= 2 {
+                            let orderText = (idx == 0)
+                                ? "1. Eintrag im Kontakt (meist älter)"
+                                : "Später ergänzt (Eintrag #\(idx + 1))"
+                            ageHint = hasIntlPrefix && idx > 0 ? "\(orderText) • +Vorwahl" : orderText
+                        } else if hasPhoto && hasExtra {
+                            ageHint = "Kontaktkarte mit Foto & Details"
+                        } else if hasPhoto {
+                            ageHint = "Kontaktkarte mit Foto"
+                        } else if hasExtra {
+                            ageHint = "Mit E-Mail / Geburtstag / Firma"
+                        } else if hasIntlPrefix {
+                            ageHint = "+Vorwahl-Format (oft neuer)"
+                        } else {
+                            ageHint = "Nur Nummer (ohne Foto/Details)"
+                        }
 
                         allPhoneEntries.append(ContactPhoneEntry(
                             id: "\(contact.identifier)_p\(idx)_\(norm)",
@@ -115,9 +150,13 @@ final class ContactsCleanerService: ObservableObject {
                             normalizedDigits: norm,
                             internationalDigits: intl,
                             label: cleanLabel,
-                            isLikelyMobile: Self.isLikelyMobileNumber(normalized: norm),
+                            isLikelyMobile: isMobile,
                             isValidFormat: validation.isValid,
-                            formatHint: validation.hint
+                            formatHint: validation.hint,
+                            ageOrderHint: ageHint,
+                            hasContactPhoto: hasPhoto,
+                            hasExtraDetails: hasExtra,
+                            recencyScore: recency
                         ))
                     }
                 }
@@ -140,15 +179,24 @@ final class ContactsCleanerService: ObservableObject {
 
             var conflicts: [ContactNumberConflict] = []
             for (normName, list) in entriesByName {
-                // Keep unique normalized numbers
+                // Keep unique normalized numbers (preferring higher recency score if duplicates exist)
+                let sortedRaw = list.sorted { $0.recencyScore > $1.recencyScore }
                 var seenNums = Set<String>()
                 var distinctEntries: [ContactPhoneEntry] = []
-                for e in list where !e.normalizedDigits.isEmpty {
+                for e in sortedRaw where !e.normalizedDigits.isEmpty {
                     if seenNums.insert(e.normalizedDigits).inserted {
                         distinctEntries.append(e)
                     }
                 }
                 guard distinctEntries.count >= 2 else { continue }
+
+                // Sort entries by recencyScore descending so likely-newer appears first
+                distinctEntries.sort {
+                    if $0.recencyScore != $1.recencyScore {
+                        return $0.recencyScore > $1.recencyScore
+                    }
+                    return $0.rawNumber < $1.rawNumber
+                }
 
                 let distinctContactIDs = Set(distinctEntries.map(\.contactID))
                 let mobileCount = distinctEntries.filter(\.isLikelyMobile).count
@@ -157,7 +205,7 @@ final class ContactsCleanerService: ObservableObject {
                 if distinctContactIDs.count >= 2 || mobileCount >= 2 {
                     let reason = distinctContactIDs.count >= 2
                         ? "\(distinctContactIDs.count) Kontakte mit gleichem Namen & verschiedenen Nummern"
-                        : "\(mobileCount) verschiedene Handynummern unter einem Namen"
+                        : "\(mobileCount) verschiedene Handynummern in einem Kontakt"
                     conflicts.append(ContactNumberConflict(
                         id: "conf_\(normName)",
                         displayName: distinctEntries[0].contactName,

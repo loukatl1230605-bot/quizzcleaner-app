@@ -90,8 +90,7 @@ final class VideoCompressorService: ObservableObject {
             trueOriginalBytes = sizeNum.int64Value
         }
 
-        // Step 2: Pick best compatible export preset
-        let compatible = AVAssetExportSession.exportPresets(compatibleWith: avAsset)
+        // Step 2: Pick best compatible export preset (without deprecated exportPresets(compatibleWith:))
         let desiredPresets: [String]
         switch preset {
         case .balanced1080p:
@@ -115,7 +114,22 @@ final class VideoCompressorService: ObservableObject {
             ]
         }
 
-        let chosenPreset = desiredPresets.first(where: { compatible.contains($0) }) ?? AVAssetExportPresetMediumQuality
+        var chosenPreset = AVAssetExportPresetMediumQuality
+        for candidate in desiredPresets {
+            let isCompat: Bool = await withCheckedContinuation { continuation in
+                AVAssetExportSession.determineCompatibility(
+                    ofExportPreset: candidate,
+                    with: avAsset,
+                    outputFileType: .mp4
+                ) { ok in
+                    continuation.resume(returning: ok)
+                }
+            }
+            if isCompat {
+                chosenPreset = candidate
+                break
+            }
+        }
 
         guard let session = AVAssetExportSession(asset: avAsset, presetName: chosenPreset) else {
             isCompressing = false

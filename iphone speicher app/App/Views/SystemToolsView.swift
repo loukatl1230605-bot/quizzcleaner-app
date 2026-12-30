@@ -225,13 +225,13 @@ struct SystemToolsView: View {
                     .disabled(contactsCleaner.isScanning)
                 }
 
-                // Transparent info box on live carrier check vs 1-Tap WhatsApp/iMessage verification
+                // Transparent info box on iOS creation date limits + 1-Tap WhatsApp/iMessage verification
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "info.circle.fill")
                         .font(.system(size: 13))
                         .foregroundColor(StudioColors.sky)
                         .padding(.top, 1)
-                    Text("Mobilfunknetze erlauben Apps keine stille SIM-Abfrage. Dafür erkennt Quizz Cleaner automatisch Personen mit mehreren verschiedenen Nummern — und mit 1 Tippen prüfst du sofort in WhatsApp oder iMessage, welche Nummer noch aktiv ist, und löschst gezielt nur die veraltete!")
+                    Text("iOS speichert für Nummern kein öffentliches Erstellungsdatum und erlaubt keine stille SIM-Abfrage. Dafür zeigt dir Quizz Cleaner Speicher-Reihenfolge, Foto/Details & Format-Hinweise („Wahrscheinlich neuer / älter“) — und mit 1 Tippen prüfst du jede Nummer direkt in WhatsApp oder iMessage!")
                         .font(.system(size: 11.5))
                         .foregroundColor(StudioColors.inkSecondary)
                 }
@@ -264,6 +264,10 @@ struct SystemToolsView: View {
                                 .foregroundColor(StudioColors.inkPrimary)
 
                             ForEach(Array(contactsCleaner.numberConflicts.prefix(30))) { conflict in
+                                let maxScore = conflict.entries.map(\.recencyScore).max() ?? 0
+                                let minScore = conflict.entries.map(\.recencyScore).min() ?? 0
+                                let hasAgeClueDiff = maxScore != minScore
+
                                 VStack(alignment: .leading, spacing: 10) {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(conflict.displayName)
@@ -275,16 +279,47 @@ struct SystemToolsView: View {
                                     }
 
                                     ForEach(conflict.entries) { entry in
+                                        let isLikelyNewer = hasAgeClueDiff && entry.recencyScore == maxScore
+                                        let isLikelyOlder = hasAgeClueDiff && entry.recencyScore == minScore
+
                                         VStack(alignment: .leading, spacing: 7) {
-                                            HStack {
-                                                VStack(alignment: .leading, spacing: 2) {
-                                                    Text(entry.rawNumber)
-                                                        .font(.system(size: 14, weight: .bold, design: .rounded))
-                                                        .monospacedDigit()
-                                                        .foregroundColor(StudioColors.inkPrimary)
+                                            HStack(alignment: .top) {
+                                                VStack(alignment: .leading, spacing: 3) {
+                                                    HStack(spacing: 6) {
+                                                        Text(entry.rawNumber)
+                                                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                                                            .monospacedDigit()
+                                                            .foregroundColor(StudioColors.inkPrimary)
+
+                                                        if isLikelyNewer {
+                                                            Text("Vermutlich neuer")
+                                                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                                                .foregroundColor(StudioColors.emerald)
+                                                                .padding(.horizontal, 7)
+                                                                .padding(.vertical, 2)
+                                                                .background(Capsule().fill(StudioColors.emerald.opacity(0.14)))
+                                                        } else if isLikelyOlder {
+                                                            Text("Vermutlich älter")
+                                                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                                                .foregroundColor(StudioColors.ochre)
+                                                                .padding(.horizontal, 7)
+                                                                .padding(.vertical, 2)
+                                                                .background(Capsule().fill(StudioColors.ochre.opacity(0.15)))
+                                                        }
+                                                    }
+
                                                     Text(entry.label + (entry.isLikelyMobile ? " • Mobil" : ""))
                                                         .font(.system(size: 11))
                                                         .foregroundColor(StudioColors.inkSecondary)
+
+                                                    HStack(spacing: 4) {
+                                                        Image(systemName: "clock.arrow.circlepath")
+                                                            .font(.system(size: 10))
+                                                            .foregroundColor(isLikelyNewer ? StudioColors.emerald : StudioColors.inkTertiary)
+                                                        Text(entry.ageOrderHint)
+                                                            .font(.system(size: 11, weight: .medium))
+                                                            .foregroundColor(isLikelyNewer ? StudioColors.emerald : StudioColors.inkSecondary)
+                                                    }
                                                 }
                                                 Spacer()
                                                 Button {
@@ -738,7 +773,7 @@ struct CleanerSettingsSheet: View {
                                     Text("Quizz Cleaner")
                                         .font(.system(size: 16, weight: .bold, design: .rounded))
                                         .foregroundColor(StudioColors.inkPrimary)
-                                    Text("Version 2.0 • 100 % lokal, mit KI-Studio & Smart-Entferner.")
+                                    Text("Version 3.0 • 100 % lokal, mit HD-Objektentferner, Kontur-Gesichtsblur & Vollscan.")
                                         .font(.system(size: 12))
                                         .foregroundColor(StudioColors.inkSecondary)
                                 }

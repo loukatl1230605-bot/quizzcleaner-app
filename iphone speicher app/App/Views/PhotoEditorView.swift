@@ -21,14 +21,15 @@ enum StudioEditorTool: String, CaseIterable, Identifiable {
 enum EraseInputMode: String, CaseIterable, Identifiable {
     case smartTap = "Antippen (KI)"
     case brush = "Pinsel"
+    case eraser = "Radierer"
 
     var id: String { rawValue }
 }
 
-/// Interactive Full-Featured Photo Studio:
-/// 1. Smart Object Removal (Tap AI Subject Cutout + Brush + Multi-Scale PatchMatch Fill)
-/// 2. Automatic Face Detection & Anonymization (Twirl / Blur / Pixel + Manual Spots)
-/// 3. Filter Presets (B&W, Noir, Film, Cool, Vivid...) + 9 Custom Color Grading Sliders + Save to Gallery
+/// Interactive Full-Featured Photo Studio (v3):
+/// 1. Full-Native-Res Local-ROI Smart Object Removal (Tap AI Subject Cutout + Brush + Eraser + 3-Level Coherent PatchMatch)
+/// 2. Instant Anatomical Face-Contour Anonymization (Auto-applied! 5 Styles: Sanft / Milchglas / Pixel / Wirbel / Bokeh + Direct Brush & Eraser Refinement)
+/// 3. Filter Presets + 9 Custom Color Grading Sliders + Full-Res Gallery Export
 struct PhotoEditorView: View {
     @Binding var sourceImage: UIImage?
     let onToast: (String, String, Color) -> Void
@@ -36,9 +37,10 @@ struct PhotoEditorView: View {
     @State private var activeTool: StudioEditorTool = .smartErase
     @State private var pickerItem: PhotosPickerItem? = nil
 
-    // Base image history (for Smart Erase multi-step undo)
+    // Full-res image history + cached fast 1150px preview base for 60fps live editing
     @State private var originalImage: UIImage? = nil
     @State private var workingImage: UIImage? = nil
+    @State private var previewBaseImage: UIImage? = nil
     @State private var imageUndoStack: [UIImage] = []
     @State private var renderedPreview: UIImage? = nil
 
@@ -51,43 +53,47 @@ struct PhotoEditorView: View {
     @State private var isDetectingObject: Bool = false
     @State private var isRemovingObject: Bool = false
 
-    // Face Anonymization State
+    // Face Contour & Multi-Style Brush Anonymization State
     @State private var faceTargets: [FaceMaskTarget] = []
     @State private var isDetectingFaces: Bool = false
-    @State private var faceStyle: FaceAnonymizeStyle = .twirl
-    @State private var faceIntensity: Double = 0.95
-    @State private var faceScale: Double = 1.05
-    @State private var manualFaceTapMode: Bool = false
+    @State private var hasActivatedFaceShield: Bool = false
+    @State private var faceStyle: FaceAnonymizeStyle = .softBlur
+    @State private var faceIntensity: Double = 1.05
+    @State private var faceScale: Double = 1.04
+    @State private var faceBrushMode: FaceBrushMode = .addBlur
+    @State private var faceBrushSize: Double = 0.075
+    @State private var softBrushEdges: Bool = true
+    @State private var faceBrushStrokes: [MaskBrushStroke] = []
+    @State private var activeFaceStroke: MaskBrushStroke? = nil
+    @State private var showFaceContours: Bool = false
 
     // Filter & Custom Color State
     @State private var filterPreset: EditorFilterPreset = .original
     @State private var adjustments: ColorAdjustments = ColorAdjustments()
-    @State private var showColorSliders: Bool = false
 
     // Compare & Export State
     @State private var isComparingOriginal: Bool = false
     @State private var isSaving: Bool = false
     @State private var renderTask: Task<Void, Never>? = nil
 
-    private var hasAnyMask: Bool {
+    private var hasAnyEraseMask: Bool {
         !brushStrokes.isEmpty || !autoMasks.isEmpty || activeStroke != nil
     }
 
     var body: some View {
         VStack(spacing: 12) {
-            if let displayImg = (isComparingOriginal ? originalImage : (renderedPreview ?? workingImage)) {
+            if let displayImg = (isComparingOriginal ? originalImage : (renderedPreview ?? previewBaseImage ?? workingImage)) {
                 // Top Action Bar (Change Photo / Compare / Undo / Save)
                 editorTopActions
 
                 // Interactive Image Stage
                 imageCanvasStage(displayImage: displayImg)
-                    .frame(height: 360)
+                    .frame(height: 375)
                     .padding(.horizontal, 16)
 
                 // Tool-Specific Control Deck
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 12) {
-                        // Tool Mode Segmented Switcher
                         toolModeBar
 
                         switch activeTool {
@@ -119,7 +125,7 @@ struct PhotoEditorView: View {
                             .font(.system(size: 20, weight: .bold, design: .rounded))
                             .foregroundColor(StudioColors.inkPrimary)
 
-                        Text("Entferne störende Objekte smart aus dem Bild, mache Gesichter per Wirbel/Blur/Pixel unkenntlich oder erstelle eigene Farb- & Schwarz-Weiß-Looks.")
+                        Text("Entferne störende Objekte in voller Auflösung, verdecke Gesichter automatisch entlang ihrer exakten Kontur mit 5 Blur-Styles & Pinsel oder erstelle eigene Farb-Looks.")
                             .font(.system(size: 13.5))
                             .foregroundColor(StudioColors.inkSecondary)
                             .multilineTextAlignment(.center)
@@ -192,6 +198,7 @@ struct PhotoEditorView: View {
                     CleanerHaptics.selection()
                     if let prev = imageUndoStack.popLast() {
                         workingImage = prev
+                        previewBaseImage = PhotoEditorService.makePreviewBase(prev)
                         brushStrokes.removeAll()
                         autoMasks.removeAll()
                         schedulePreviewRender()
@@ -261,38 +268,17 @@ struct PhotoEditorView: View {
                     .frame(width: fittedRect.width, height: fittedRect.height)
                     .position(x: fittedRect.midX, y: fittedRect.midY)
 
-                // Overlay 1: Smart Erase Mask Visualization (Auto Masks + Brush Strokes)
+                // Overlay 1: Smart Erase Mask Visualization (Auto Masks + Brush - Eraser)
                 if activeTool == .smartErase && !isComparingOriginal {
-                    maskOverlayCanvas(fittedRect: fittedRect)
+                    eraseMaskOverlayCanvas(fittedRect: fittedRect)
                 }
 
-                // Overlay 2: Tappable Face Boxes in Face Shield Mode
+                // Overlay 2: Optional Anatomical Face Contour Outline + Live Face Brush Feedback
                 if activeTool == .faceShield && !isComparingOriginal {
-                    ForEach($faceTargets) { $target in
-                        let rx = fittedRect.minX + target.normalizedRect.minX * fittedRect.width
-                        let ry = fittedRect.minY + target.normalizedRect.minY * fittedRect.height
-                        let rw = target.normalizedRect.width * fittedRect.width
-                        let rh = target.normalizedRect.height * fittedRect.height
-
-                        Ellipse()
-                            .strokeBorder(
-                                target.isEnabled ? StudioColors.emerald : Color.white.opacity(0.7),
-                                style: StrokeStyle(lineWidth: target.isEnabled ? 2.4 : 1.5, dash: target.isEnabled ? [] : [5, 4])
-                            )
-                            .background(
-                                Ellipse().fill(target.isEnabled ? StudioColors.emerald.opacity(0.10) : Color.clear)
-                            )
-                            .frame(width: max(28, rw), height: max(28, rh))
-                            .position(x: rx + rw * 0.5, y: ry + rh * 0.5)
-                            .onTapGesture {
-                                CleanerHaptics.selection()
-                                target.isEnabled.toggle()
-                                schedulePreviewRender()
-                            }
-                    }
+                    faceOverlayCanvas(fittedRect: fittedRect)
                 }
 
-                // Loading Indicator Overlay (Smart Detection or PatchMatch Removal)
+                // Loading Indicator Overlay (Smart Detection or Native-Res PatchMatch Removal)
                 if isRemovingObject || isDetectingObject {
                     ZStack {
                         Color.black.opacity(0.45)
@@ -300,7 +286,7 @@ struct PhotoEditorView: View {
                             ProgressView()
                                 .tint(.white)
                                 .scaleEffect(1.2)
-                            Text(isRemovingObject ? "Entferne Objekt & rekonstruiere Hintergrund…" : "Erkenne Objekt-Umriss…")
+                            Text(isRemovingObject ? "Entferne Objekt in HD & passe Licht an…" : "Erkenne Objekt-Umriss…")
                                 .font(.system(size: 13.5, weight: .bold, design: .rounded))
                                 .foregroundColor(.white)
                         }
@@ -324,35 +310,103 @@ struct PhotoEditorView: View {
         }
     }
 
-    private func maskOverlayCanvas(fittedRect: CGRect) -> some View {
+    private func eraseMaskOverlayCanvas(fittedRect: CGRect) -> some View {
         Canvas { ctx, _ in
-            // 1. Draw auto-detected object masks
-            for am in autoMasks {
-                let cellW = fittedRect.width / CGFloat(am.width)
-                let cellH = fittedRect.height / CGFloat(am.height)
-                let step = max(1, am.width / 110)
-                for y in stride(from: 0, to: am.height, by: step) {
-                    for x in stride(from: 0, to: am.width, by: step) {
-                        if am.bytes[y * am.width + x] > 127 {
-                            let r = CGRect(
-                                x: fittedRect.minX + CGFloat(x) * cellW,
-                                y: fittedRect.minY + CGFloat(y) * cellH,
-                                width: cellW * CGFloat(step) + 0.6,
-                                height: cellH * CGFloat(step) + 0.6
-                            )
-                            ctx.fill(Path(r), with: .color(StudioColors.rose.opacity(0.46)))
+            ctx.drawLayer { layer in
+                // 1. Draw auto-detected object masks
+                for am in autoMasks {
+                    let cellW = fittedRect.width / CGFloat(am.width)
+                    let cellH = fittedRect.height / CGFloat(am.height)
+                    let step = max(1, am.width / 110)
+                    for y in stride(from: 0, to: am.height, by: step) {
+                        for x in stride(from: 0, to: am.width, by: step) {
+                            if am.bytes[y * am.width + x] > 127 {
+                                let r = CGRect(
+                                    x: fittedRect.minX + CGFloat(x) * cellW,
+                                    y: fittedRect.minY + CGFloat(y) * cellH,
+                                    width: cellW * CGFloat(step) + 0.6,
+                                    height: cellH * CGFloat(step) + 0.6
+                                )
+                                layer.fill(Path(r), with: .color(StudioColors.rose.opacity(0.46)))
+                            }
                         }
+                    }
+                }
+
+                // 2. Draw painted brush & eraser strokes cleanly (eraser punches out the red mask!)
+                let allStrokes = brushStrokes + (activeStroke.map { [$0] } ?? [])
+                let minDim = min(fittedRect.width, fittedRect.height)
+
+                for stroke in allStrokes where !stroke.points.isEmpty {
+                    let lw = max(8.0, stroke.normalizedLineWidth * minDim)
+                    layer.blendMode = stroke.isEraser ? .destinationOut : .normal
+                    let color = stroke.isEraser ? Color.black : StudioColors.rose.opacity(0.54)
+
+                    if stroke.points.count == 1 {
+                        let pt = CGPoint(
+                            x: fittedRect.minX + stroke.points[0].x * fittedRect.width,
+                            y: fittedRect.minY + stroke.points[0].y * fittedRect.height
+                        )
+                        let dot = CGRect(x: pt.x - lw * 0.5, y: pt.y - lw * 0.5, width: lw, height: lw)
+                        layer.fill(Path(ellipseIn: dot), with: .color(color))
+                    } else {
+                        var path = Path()
+                        for (idx, p) in stroke.points.enumerated() {
+                            let pt = CGPoint(
+                                x: fittedRect.minX + p.x * fittedRect.width,
+                                y: fittedRect.minY + p.y * fittedRect.height
+                            )
+                            if idx == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+                        }
+                        layer.stroke(
+                            path,
+                            with: .color(color),
+                            style: StrokeStyle(lineWidth: lw, lineCap: .round, lineJoin: .round)
+                        )
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func faceOverlayCanvas(fittedRect: CGRect) -> some View {
+        Canvas { ctx, _ in
+            // 1. Optional exact anatomical contour preview (only when user enables "Kontur")
+            if showFaceContours {
+                for target in faceTargets {
+                    let strokeColor = target.isEnabled ? StudioColors.emerald : Color.white.opacity(0.65)
+                    let style = StrokeStyle(lineWidth: target.isEnabled ? 2.0 : 1.3, dash: target.isEnabled ? [] : [5, 4])
+
+                    if target.contourPoints.count >= 5 {
+                        let cx = target.contourPoints.map(\.x).reduce(0, +) / CGFloat(target.contourPoints.count)
+                        let cy = target.contourPoints.map(\.y).reduce(0, +) / CGFloat(target.contourPoints.count)
+                        var path = Path()
+                        for (idx, pt) in target.contourPoints.enumerated() {
+                            let sx = fittedRect.minX + (cx + (pt.x - cx) * CGFloat(faceScale)) * fittedRect.width
+                            let sy = fittedRect.minY + (cy + (pt.y - cy) * CGFloat(faceScale)) * fittedRect.height
+                            if idx == 0 { path.move(to: CGPoint(x: sx, y: sy)) }
+                            else { path.addLine(to: CGPoint(x: sx, y: sy)) }
+                        }
+                        path.closeSubpath()
+                        ctx.stroke(path, with: .color(strokeColor), style: style)
+                    } else {
+                        let r = target.normalizedRect
+                        let sw = r.width * CGFloat(faceScale) * fittedRect.width
+                        let sh = r.height * CGFloat(faceScale) * fittedRect.height
+                        let cx = fittedRect.minX + r.midX * fittedRect.width
+                        let cy = fittedRect.minY + r.midY * fittedRect.height
+                        let oval = CGRect(x: cx - sw * 0.5, y: cy - sh * 0.5, width: sw, height: sh)
+                        ctx.stroke(Path(ellipseIn: oval), with: .color(strokeColor), style: style)
                     }
                 }
             }
 
-            // 2. Draw painted brush strokes
-            let allStrokes = brushStrokes + (activeStroke.map { [$0] } ?? [])
-            let minDim = min(fittedRect.width, fittedRect.height)
-
-            for stroke in allStrokes where !stroke.points.isEmpty {
+            // 2. Live visual feedback while painting a face blur/eraser brush stroke
+            if let stroke = activeFaceStroke, !stroke.points.isEmpty {
+                let minDim = min(fittedRect.width, fittedRect.height)
                 let lw = max(8.0, stroke.normalizedLineWidth * minDim)
-                let color = stroke.isEraser ? Color.white.opacity(0.35) : StudioColors.rose.opacity(0.54)
+                let tint = stroke.isEraser ? Color.white.opacity(0.45) : StudioColors.indigo.opacity(0.42)
 
                 if stroke.points.count == 1 {
                     let pt = CGPoint(
@@ -360,7 +414,7 @@ struct PhotoEditorView: View {
                         y: fittedRect.minY + stroke.points[0].y * fittedRect.height
                     )
                     let dot = CGRect(x: pt.x - lw * 0.5, y: pt.y - lw * 0.5, width: lw, height: lw)
-                    ctx.fill(Path(ellipseIn: dot), with: .color(color))
+                    ctx.fill(Path(ellipseIn: dot), with: .color(tint))
                 } else {
                     var path = Path()
                     for (idx, p) in stroke.points.enumerated() {
@@ -372,7 +426,7 @@ struct PhotoEditorView: View {
                     }
                     ctx.stroke(
                         path,
-                        with: .color(color),
+                        with: .color(tint),
                         style: StrokeStyle(lineWidth: lw, lineCap: .round, lineJoin: .round)
                     )
                 }
@@ -390,8 +444,8 @@ struct PhotoEditorView: View {
                 Button {
                     CleanerHaptics.selection()
                     activeTool = tool
-                    if tool == .faceShield && faceTargets.isEmpty {
-                        runFaceDetection()
+                    if tool == .faceShield {
+                        activateFaceShieldIfNeeded()
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -418,18 +472,30 @@ struct PhotoEditorView: View {
         }
     }
 
-    // MARK: - Tool 1 Controls: Smart Object Remover
+    // MARK: - Tool 1 Controls: HD Local-ROI Smart Object Remover
 
     private var smartEraseControls: some View {
         StudioCard(padding: 15, cornerRadius: 20) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("Objekt smart entfernen")
+                    Text("Objekt smart entfernen (HD)")
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundColor(StudioColors.inkPrimary)
                     Spacer()
-                    if hasAnyMask {
-                        Button("Markierung leeren") {
+                    if !brushStrokes.isEmpty {
+                        Button {
+                            CleanerHaptics.light()
+                            _ = brushStrokes.popLast()
+                        } label: {
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(StudioColors.inkSecondary)
+                                .padding(6)
+                                .background(Circle().fill(StudioColors.surfaceMuted))
+                        }
+                    }
+                    if hasAnyEraseMask {
+                        Button("Leeren") {
                             CleanerHaptics.light()
                             brushStrokes.removeAll()
                             autoMasks.removeAll()
@@ -447,13 +513,13 @@ struct PhotoEditorView: View {
                 .pickerStyle(.segmented)
 
                 if eraseInputMode == .smartTap {
-                    Text("Tippe im Bild direkt auf das Objekt (z. B. Pilz, Mülleimer, Schild) — die KI markiert den Umriss automatisch. Du kannst danach im Pinsel-Modus fein nachbessern.")
+                    Text("Tippe im Bild direkt auf das Objekt (z. B. Pilz auf Wiese, Schild, Person) — die KI erkennt den Umriss. Rekonstruiert lokal in voller Auflösung ohne Verpixeln!")
                         .font(.system(size: 12))
                         .foregroundColor(StudioColors.inkSecondary)
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("Pinselgröße")
+                            Text(eraseInputMode == .eraser ? "Radierer-Größe" : "Pinselgröße")
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundColor(StudioColors.inkSecondary)
                             Spacer()
@@ -462,7 +528,7 @@ struct PhotoEditorView: View {
                                 .foregroundColor(StudioColors.inkPrimary)
                         }
                         Slider(value: $brushSize, in: 0.025...0.18)
-                            .tint(StudioColors.rose)
+                            .tint(eraseInputMode == .eraser ? StudioColors.inkSecondary : StudioColors.rose)
                     }
                 }
 
@@ -471,97 +537,208 @@ struct PhotoEditorView: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "sparkles")
-                        Text(hasAnyMask ? "Markiertes Objekt smart entfernen" : "Zuerst Objekt antippen oder anmalen")
+                        Text(hasAnyEraseMask ? "Markiertes Objekt sauber entfernen" : "Zuerst Objekt antippen oder anmalen")
                     }
                     .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(StudioPrimaryButtonStyle(tint: hasAnyMask ? StudioColors.rose : StudioColors.inkTertiary))
-                .disabled(!hasAnyMask || isRemovingObject || isDetectingObject)
+                .buttonStyle(StudioPrimaryButtonStyle(tint: hasAnyEraseMask ? StudioColors.rose : StudioColors.inkTertiary))
+                .disabled(!hasAnyEraseMask || isRemovingObject || isDetectingObject)
             }
         }
     }
 
-    // MARK: - Tool 2 Controls: Face Anonymization (Twirl / Blur / Pixel)
+    // MARK: - Tool 2 Controls: Instant Face-Contour Blur + Multi-Style Brush
 
     private var faceShieldControls: some View {
         StudioCard(padding: 15, cornerRadius: 20) {
             VStack(alignment: .leading, spacing: 14) {
-                HStack {
+                HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Gesichter anonymisieren")
+                        Text("Gesichter & Unschärfe-Pinsel")
                             .font(.system(size: 15, weight: .bold, design: .rounded))
                             .foregroundColor(StudioColors.inkPrimary)
                         Text(isDetectingFaces
-                             ? "Suche Gesichter…"
-                             : "\(faceTargets.filter(\.isEnabled).count) von \(faceTargets.count) Bereichen aktiv (im Bild antippen zum Ein-/Ausschalten)")
+                             ? "Erkenne Gesichtskonturen…"
+                             : "\(faceTargets.filter(\.isEnabled).count) von \(faceTargets.count) Gesichtern automatisch verdeckt")
                             .font(.system(size: 12))
                             .foregroundColor(StudioColors.inkSecondary)
                     }
                     Spacer()
+
+                    Button {
+                        CleanerHaptics.selection()
+                        showFaceContours.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: showFaceContours ? "eye.fill" : "eye.slash")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("Kontur")
+                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                        }
+                        .foregroundColor(showFaceContours ? StudioColors.emerald : StudioColors.inkSecondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(showFaceContours ? StudioColors.emerald.opacity(0.14) : StudioColors.surfaceMuted))
+                    }
+                    .buttonStyle(.plain)
                 }
 
-                // Style Picker: Wirbel / Verschwommen / Pixel
-                HStack(spacing: 8) {
-                    ForEach(FaceAnonymizeStyle.allCases) { style in
-                        let active = faceStyle == style
-                        Button {
-                            CleanerHaptics.selection()
-                            faceStyle = style
-                            schedulePreviewRender()
-                        } label: {
-                            VStack(spacing: 5) {
-                                Image(systemName: style.icon)
-                                    .font(.system(size: 17, weight: .semibold))
-                                Text(style.rawValue)
-                                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                // 5 Blur / Anonymization Styles (apply to BOTH detected face contours AND brush strokes!)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(FaceAnonymizeStyle.allCases) { style in
+                            let active = faceStyle == style
+                            Button {
+                                CleanerHaptics.selection()
+                                faceStyle = style
+                                schedulePreviewRender()
+                            } label: {
+                                VStack(spacing: 5) {
+                                    Image(systemName: style.icon)
+                                        .font(.system(size: 16, weight: .semibold))
+                                    Text(style.rawValue)
+                                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                }
+                                .foregroundColor(active ? .white : StudioColors.inkPrimary)
+                                .frame(width: 72)
+                                .padding(.vertical, 10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                        .fill(active ? StudioColors.indigo : StudioColors.surfaceMuted)
+                                )
                             }
-                            .foregroundColor(active ? .white : StudioColors.inkPrimary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                    .fill(active ? StudioColors.indigo : StudioColors.surfaceMuted)
-                            )
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
 
-                VStack(spacing: 10) {
-                    sliderRow(title: "Stärke", value: $faceIntensity, range: 0.25...1.60, tint: StudioColors.indigo)
-                    sliderRow(title: "Bereichsgröße", value: $faceScale, range: 0.70...1.55, tint: StudioColors.indigo)
+                // Direct Brush Refinement Controls (paint right on the image!)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Mit Pinsel direkt im Foto nachhelfen")
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                            .foregroundColor(StudioColors.inkPrimary)
+                        Spacer()
+                        if !faceBrushStrokes.isEmpty {
+                            Button {
+                                CleanerHaptics.light()
+                                _ = faceBrushStrokes.popLast()
+                                schedulePreviewRender()
+                            } label: {
+                                Image(systemName: "arrow.uturn.backward")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .foregroundColor(StudioColors.inkPrimary)
+                                    .padding(6)
+                                    .background(Circle().fill(StudioColors.surface))
+                            }
+                            Button("Pinsel leeren") {
+                                CleanerHaptics.light()
+                                faceBrushStrokes.removeAll()
+                                schedulePreviewRender()
+                            }
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(StudioColors.rose)
+                        }
+                    }
+
+                    Picker("Pinselmodus", selection: $faceBrushMode) {
+                        ForEach(FaceBrushMode.allCases) { m in
+                            Text(m.rawValue).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text("Pinselgröße")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(StudioColors.inkSecondary)
+                            Spacer()
+                            Text("\(Int(faceBrushSize * 100))")
+                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(StudioColors.inkTertiary)
+                        }
+                        Slider(value: $faceBrushSize, in: 0.025...0.16)
+                            .tint(faceBrushMode == .eraseBlur ? StudioColors.inkSecondary : StudioColors.indigo)
+                    }
+
+                    Toggle(isOn: $softBrushEdges) {
+                        Text("Weicher Übergang (ohne harte Ränder)")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(StudioColors.inkPrimary)
+                    }
+                    .tint(StudioColors.indigo)
+                    .onChange(of: softBrushEdges) { _ in
+                        schedulePreviewRender()
+                    }
+                }
+                .padding(11)
+                .background(RoundedRectangle(cornerRadius: 14).fill(StudioColors.surfaceMuted.opacity(0.65)))
+
+                // Intensity & Contour Scale Sliders
+                VStack(spacing: 9) {
+                    sliderRow(title: "Effekt-Stärke", value: $faceIntensity, range: 0.25...1.60, tint: StudioColors.indigo)
+                    sliderRow(title: "Kontur-Abdeckung", value: $faceScale, range: 0.80...1.40, tint: StudioColors.indigo)
+                }
+
+                // Individual Face Toggle Pills (keep face clean on canvas without clunky boxes!)
+                if !faceTargets.isEmpty {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("Erkannte Gesichter einzeln umschalten:")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(StudioColors.inkSecondary)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 7) {
+                                ForEach(Array(faceTargets.indices), id: \.self) { idx in
+                                    let active = faceTargets[idx].isEnabled
+                                    Button {
+                                        CleanerHaptics.selection()
+                                        faceTargets[idx].isEnabled.toggle()
+                                        schedulePreviewRender()
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                                                .font(.system(size: 11, weight: .bold))
+                                            Text("Gesicht \(idx + 1)")
+                                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                                        }
+                                        .foregroundColor(active ? .white : StudioColors.inkPrimary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Capsule().fill(active ? StudioColors.emerald : StudioColors.surfaceMuted))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 HStack(spacing: 8) {
                     Button {
-                        runFaceDetection()
+                        runFaceDetection(forceEnable: true)
                     } label: {
                         Label("Neu erkennen", systemImage: "faceid")
                     }
                     .buttonStyle(StudioSecondaryButtonStyle())
 
-                    Button {
-                        CleanerHaptics.selection()
-                        manualFaceTapMode.toggle()
-                    } label: {
-                        Label(manualFaceTapMode ? "Tippen aktiv ✓" : "Stelle antippen", systemImage: "plus.circle")
-                    }
-                    .buttonStyle(StudioSecondaryButtonStyle())
-
                     if !faceTargets.isEmpty {
-                        Button("Alle aus") {
-                            for idx in faceTargets.indices { faceTargets[idx].isEnabled = false }
+                        let anyOff = faceTargets.contains { !$0.isEnabled }
+                        Button(anyOff ? "Alle an" : "Alle aus") {
+                            CleanerHaptics.selection()
+                            for idx in faceTargets.indices {
+                                faceTargets[idx].isEnabled = anyOff
+                            }
                             schedulePreviewRender()
                         }
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundColor(StudioColors.rose)
+                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                        .foregroundColor(anyOff ? StudioColors.emerald : StudioColors.rose)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill((anyOff ? StudioColors.emerald : StudioColors.rose).opacity(0.12)))
                     }
-                }
-
-                if manualFaceTapMode {
-                    Text("Tippe im Foto auf eine beliebige Stelle (z. B. Gesicht im Profil oder Kennzeichen), um dort einen weiteren Wirbel-/Blur-Kreis hinzuzufügen.")
-                        .font(.system(size: 12))
-                        .foregroundColor(StudioColors.indigo)
                 }
             }
         }
@@ -571,7 +748,6 @@ struct PhotoEditorView: View {
 
     private var filtersAndColorsControls: some View {
         VStack(spacing: 12) {
-            // Filter Presets Horizontal Strip
             StudioCard(padding: 14, cornerRadius: 20) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -616,7 +792,6 @@ struct PhotoEditorView: View {
                 }
             }
 
-            // Custom Color Sliders Card
             StudioCard(padding: 15, cornerRadius: 20) {
                 VStack(alignment: .leading, spacing: 11) {
                     Text("Eigene Farb- & Licht-Einstellungen")
@@ -666,17 +841,41 @@ struct PhotoEditorView: View {
             y: max(0, min(1, (location.y - fittedRect.minY) / fittedRect.height))
         )
 
-        if activeTool == .smartErase && eraseInputMode == .brush {
+        if activeTool == .smartErase && (eraseInputMode == .brush || eraseInputMode == .eraser) {
             if activeStroke == nil {
-                activeStroke = MaskBrushStroke(points: [normPt], normalizedLineWidth: CGFloat(brushSize), isEraser: false)
+                activeStroke = MaskBrushStroke(
+                    points: [normPt],
+                    normalizedLineWidth: CGFloat(brushSize),
+                    isEraser: eraseInputMode == .eraser
+                )
             } else {
                 activeStroke?.points.append(normPt)
+            }
+        } else if activeTool == .faceShield {
+            // Direct Face Blur / Eraser Brush right on the photo!
+            if activeFaceStroke == nil {
+                activeFaceStroke = MaskBrushStroke(
+                    points: [normPt],
+                    normalizedLineWidth: CGFloat(faceBrushSize),
+                    isEraser: faceBrushMode == .eraseBlur
+                )
+            } else {
+                activeFaceStroke?.points.append(normPt)
             }
         }
     }
 
     private func handleCanvasDragEnded(location: CGPoint, translation: CGSize, fittedRect: CGRect) {
-        guard fittedRect.contains(location) else {
+        if activeTool == .faceShield {
+            if let stroke = activeFaceStroke {
+                faceBrushStrokes.append(stroke)
+                activeFaceStroke = nil
+                schedulePreviewRender()
+            }
+            return
+        }
+
+        if activeTool == .smartErase && (eraseInputMode == .brush || eraseInputMode == .eraser) {
             if let stroke = activeStroke {
                 brushStrokes.append(stroke)
                 activeStroke = nil
@@ -684,32 +883,14 @@ struct PhotoEditorView: View {
             return
         }
 
+        guard fittedRect.contains(location) else { return }
         let normPt = CGPoint(
             x: max(0, min(1, (location.x - fittedRect.minX) / fittedRect.width)),
             y: max(0, min(1, (location.y - fittedRect.minY) / fittedRect.height))
         )
 
-        if activeTool == .smartErase {
-            if eraseInputMode == .brush {
-                if let stroke = activeStroke {
-                    brushStrokes.append(stroke)
-                    activeStroke = nil
-                }
-            } else if hypot(translation.width, translation.height) < 14 {
-                // Smart AI Object Tap Detection!
-                runSmartTapDetection(at: normPt)
-            }
-        } else if activeTool == .faceShield && manualFaceTapMode && hypot(translation.width, translation.height) < 14 {
-            CleanerHaptics.medium()
-            let boxSize: CGFloat = 0.18
-            let manualRect = CGRect(
-                x: max(0, min(1 - boxSize, normPt.x - boxSize * 0.5)),
-                y: max(0, min(1 - boxSize, normPt.y - boxSize * 0.5)),
-                width: boxSize,
-                height: boxSize
-            )
-            faceTargets.append(FaceMaskTarget(id: UUID(), normalizedRect: manualRect, isEnabled: true, isAutoDetected: false))
-            schedulePreviewRender()
+        if activeTool == .smartErase && eraseInputMode == .smartTap && hypot(translation.width, translation.height) < 14 {
+            runSmartTapDetection(at: normPt)
         }
     }
 
@@ -717,33 +898,51 @@ struct PhotoEditorView: View {
 
     private func loadNewImage(_ img: UIImage) {
         let normalized = PhotoRankerService.normalizeOrientation(img)
+        let previewBase = PhotoEditorService.makePreviewBase(normalized)
         originalImage = normalized
         workingImage = normalized
-        renderedPreview = normalized
+        previewBaseImage = previewBase
+        renderedPreview = previewBase
         imageUndoStack.removeAll()
         brushStrokes.removeAll()
         autoMasks.removeAll()
         faceTargets.removeAll()
+        faceBrushStrokes.removeAll()
+        activeStroke = nil
+        activeFaceStroke = nil
         filterPreset = .original
         adjustments = ColorAdjustments()
-        runFaceDetection()
+        hasActivatedFaceShield = (activeTool == .faceShield)
+        runFaceDetection(forceEnable: activeTool == .faceShield)
     }
 
-    private func runFaceDetection() {
-        guard let base = workingImage else { return }
+    private func activateFaceShieldIfNeeded() {
+        guard !hasActivatedFaceShield else { return }
+        hasActivatedFaceShield = true
+        if faceTargets.isEmpty && !isDetectingFaces {
+            runFaceDetection(forceEnable: true)
+        } else if !faceTargets.isEmpty {
+            for idx in faceTargets.indices {
+                faceTargets[idx].isEnabled = true
+            }
+            schedulePreviewRender()
+        }
+    }
+
+    private func runFaceDetection(forceEnable: Bool) {
+        guard let base = previewBaseImage ?? workingImage else { return }
         isDetectingFaces = true
         Task {
             let detected = await PhotoEditorService.detectFaces(in: base)
             await MainActor.run {
-                // Default detected faces OFF until user turns Face Shield on, or ON when already on Face Shield tab!
-                let autoEnable = (activeTool == .faceShield)
+                let shouldEnable = forceEnable || hasActivatedFaceShield || activeTool == .faceShield
                 faceTargets = detected.map { t in
                     var copy = t
-                    copy.isEnabled = autoEnable
+                    copy.isEnabled = shouldEnable
                     return copy
                 }
                 isDetectingFaces = false
-                if autoEnable && !faceTargets.isEmpty {
+                if shouldEnable && !faceTargets.isEmpty {
                     schedulePreviewRender()
                 }
             }
@@ -769,7 +968,7 @@ struct PhotoEditorView: View {
     }
 
     private func runSmartObjectRemoval() {
-        guard let base = workingImage, hasAnyMask else { return }
+        guard let base = workingImage, hasAnyEraseMask else { return }
         CleanerHaptics.medium()
         isRemovingObject = true
         let strokesSnapshot = brushStrokes
@@ -786,23 +985,26 @@ struct PhotoEditorView: View {
                 if let cleaned {
                     imageUndoStack.append(base)
                     workingImage = cleaned
+                    previewBaseImage = PhotoEditorService.makePreviewBase(cleaned)
                     brushStrokes.removeAll()
                     autoMasks.removeAll()
                     schedulePreviewRender()
                     CleanerHaptics.success()
-                    onToast("sparkles", "Objekt entfernt! Halte „Vorher“ zum Vergleichen.", StudioColors.emerald)
+                    onToast("sparkles", "Objekt sauber entfernt! Halte „Vorher“ zum Vergleichen.", StudioColors.emerald)
                 }
             }
         }
     }
 
     private func schedulePreviewRender() {
-        guard let base = workingImage else { return }
+        guard let base = previewBaseImage ?? workingImage else { return }
         renderTask?.cancel()
         let facesSnapshot = faceTargets
+        let faceStrokesSnapshot = faceBrushStrokes
         let styleSnapshot = faceStyle
         let intensitySnapshot = faceIntensity
         let scaleSnapshot = faceScale
+        let softEdgesSnapshot = softBrushEdges
         let filterSnapshot = filterPreset
         let adjSnapshot = adjustments
 
@@ -811,12 +1013,13 @@ struct PhotoEditorView: View {
                 PhotoEditorService.render(
                     baseImage: base,
                     faceTargets: facesSnapshot,
+                    faceBrushStrokes: faceStrokesSnapshot,
                     faceStyle: styleSnapshot,
                     faceIntensity: intensitySnapshot,
                     faceScale: scaleSnapshot,
+                    softBrushEdges: softEdgesSnapshot,
                     filterPreset: filterSnapshot,
-                    adjustments: adjSnapshot,
-                    maxDimension: 1080
+                    adjustments: adjSnapshot
                 )
             }.value
             guard !Task.isCancelled else { return }
@@ -830,9 +1033,11 @@ struct PhotoEditorView: View {
         guard let base = workingImage else { return }
         isSaving = true
         let facesSnapshot = faceTargets
+        let faceStrokesSnapshot = faceBrushStrokes
         let styleSnapshot = faceStyle
         let intensitySnapshot = faceIntensity
         let scaleSnapshot = faceScale
+        let softEdgesSnapshot = softBrushEdges
         let filterSnapshot = filterPreset
         let adjSnapshot = adjustments
 
@@ -841,12 +1046,13 @@ struct PhotoEditorView: View {
                 PhotoEditorService.render(
                     baseImage: base,
                     faceTargets: facesSnapshot,
+                    faceBrushStrokes: faceStrokesSnapshot,
                     faceStyle: styleSnapshot,
                     faceIntensity: intensitySnapshot,
                     faceScale: scaleSnapshot,
+                    softBrushEdges: softEdgesSnapshot,
                     filterPreset: filterSnapshot,
-                    adjustments: adjSnapshot,
-                    maxDimension: nil
+                    adjustments: adjSnapshot
                 )
             }.value
 
