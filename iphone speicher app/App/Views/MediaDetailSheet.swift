@@ -102,6 +102,39 @@ struct MediaDetailSheet: View {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .fill(StudioColors.indigo.opacity(0.11))
                             )
+                        } else if let tempReason = item.tempPhotoReason {
+                            HStack(spacing: 6) {
+                                Image(systemName: "wand.and.stars")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(StudioColors.teal)
+                                Text("Temp-Foto KI (\(item.tempConfidence) %): \(tempReason)")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundColor(StudioColors.teal)
+                                    .lineLimit(2)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(StudioColors.teal.opacity(0.11))
+                            )
+                        } else if let blurScore = item.blurScore {
+                            HStack(spacing: 6) {
+                                Image(systemName: "eye.slash")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(StudioColors.rose)
+                                Text("Gemessene Bildschärfe: \(blurScore) / 100")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundColor(StudioColors.rose)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(StudioColors.rose.opacity(0.11))
+                            )
                         }
 
                         Button {

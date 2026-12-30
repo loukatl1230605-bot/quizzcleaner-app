@@ -1,6 +1,8 @@
+import CoreGraphics
 import Foundation
 import Photos
 import SwiftUI
+import UIKit
 
 // MARK: - Appearance Preference
 
@@ -28,9 +30,36 @@ enum AppearancePreference: String, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - Blur Sensitivity
+
+enum BlurSensitivity: String, CaseIterable, Identifiable {
+    case strict = "strict"
+    case balanced = "balanced"
+    case sensitive = "sensitive"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .strict: return "Streng (nur extrem unscharf)"
+        case .balanced: return "Ausgewogen (Empfohlen)"
+        case .sensitive: return "Empfindlich"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .strict: return "Streng"
+        case .balanced: return "Normal"
+        case .sensitive: return "Empfindlich"
+        }
+    }
+}
+
 // MARK: - Clean Categories
 
 enum CleanCategory: String, CaseIterable, Identifiable {
+    case tempPhotos
     case lockscreen
     case largeVideos
     case exactDuplicates
@@ -43,6 +72,7 @@ enum CleanCategory: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .tempPhotos: return "Temp-Fotos (KI)"
         case .lockscreen: return "Sperrbildschirme"
         case .largeVideos: return "Große Videos"
         case .exactDuplicates: return "Duplikate"
@@ -55,6 +85,7 @@ enum CleanCategory: String, CaseIterable, Identifiable {
 
     var shortTitle: String {
         switch self {
+        case .tempPhotos: return "Temp-KI"
         case .lockscreen: return "Sperrbild"
         case .largeVideos: return "Videos"
         case .exactDuplicates: return "Duplikate"
@@ -67,18 +98,20 @@ enum CleanCategory: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
+        case .tempPhotos: return "Tickets, TV-Fotos, Homescreens & Zettel"
         case .lockscreen: return "Versehentliche Lockscreen-Fotos"
         case .largeVideos: return "Lange & riesige Clips + Kompressor"
         case .exactDuplicates: return "Identische Kopien sicher entfernen"
         case .similarPhotos: return "Serienbilder mit Best-Shot-Auswahl"
         case .screenshots: return "Alte Bildschirmfotos & Aufnahmen"
-        case .blurryDark: return "Verwackelt & schwarze Hosentasche"
+        case .blurryDark: return "Echt verwackelt (ohne Filter-Fehlalarme)"
         case .liveAndRaw: return "Live Photos & schwere RAW-Dateien"
         }
     }
 
     var icon: String {
         switch self {
+        case .tempPhotos: return "wand.and.stars"
         case .lockscreen: return "lock.iphone"
         case .largeVideos: return "film.stack"
         case .exactDuplicates: return "square.on.square"
@@ -91,6 +124,7 @@ enum CleanCategory: String, CaseIterable, Identifiable {
 
     var accent: Color {
         switch self {
+        case .tempPhotos: return StudioColors.teal
         case .lockscreen: return StudioColors.indigo
         case .largeVideos: return StudioColors.coral
         case .exactDuplicates: return StudioColors.emerald
@@ -98,6 +132,32 @@ enum CleanCategory: String, CaseIterable, Identifiable {
         case .screenshots: return StudioColors.plum
         case .blurryDark: return StudioColors.rose
         case .liveAndRaw: return StudioColors.ochre
+        }
+    }
+}
+
+// MARK: - Temp Photo Subcategories
+
+enum TempPhotoKind: String, CaseIterable, Identifiable {
+    case all = "Alle"
+    case ticketQR = "Tickets & QR"
+    case tvScreen = "TV & Bildschirm"
+    case homescreen = "Homescreen"
+    case lockscreen = "Sperrbild"
+    case notesReceipts = "Zettel & Bons"
+    case quickSnap = "Kurzlebig"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .all: return "sparkles"
+        case .ticketQR: return "qrcode"
+        case .tvScreen: return "tv"
+        case .homescreen: return "apps.iphone"
+        case .lockscreen: return "lock.iphone"
+        case .notesReceipts: return "doc.text.viewfinder"
+        case .quickSnap: return "tag"
         }
     }
 }
@@ -121,6 +181,10 @@ struct MediaItem: Identifiable, Hashable {
     var badgeText: String?
     var lockscreenConfidence: Int = 0
     var lockscreenReasons: [String] = []
+    var tempPhotoKind: TempPhotoKind? = nil
+    var tempPhotoReason: String? = nil
+    var tempConfidence: Int = 0
+    var blurScore: Int? = nil // 0 = extrem unscharf, 100 = knackscharf
     var qualityScore: Double = 0.0
 
     var is4KVideo: Bool {
@@ -244,7 +308,20 @@ struct StorageStats {
     static let empty = StorageStats(totalBytes: 0, availableBytes: 0)
 }
 
-// MARK: - Contacts Cleaner Models
+// MARK: - Contacts Cleaner & Number Verification Models
+
+struct ContactPhoneEntry: Identifiable, Hashable {
+    let id: String
+    let contactID: String
+    let contactName: String
+    let rawNumber: String
+    let normalizedDigits: String
+    let internationalDigits: String
+    let label: String
+    let isLikelyMobile: Bool
+    let isValidFormat: Bool
+    let formatHint: String?
+}
 
 struct ContactRecord: Identifiable, Hashable {
     let id: String
@@ -259,10 +336,89 @@ struct ContactRecord: Identifiable, Hashable {
     }
 }
 
+/// Same person saved with 2+ DIFFERENT numbers (classic "new phone number" scenario!).
+struct ContactNumberConflict: Identifiable {
+    let id: String
+    let displayName: String
+    let reason: String
+    let entries: [ContactPhoneEntry]
+}
+
 struct ContactDuplicateGroup: Identifiable {
     let id: String
     let matchReason: String
     let contacts: [ContactRecord]
+}
+
+// MARK: - AI Photo Ranker & Studio Editor Models
+
+struct PhotoRankResult: Identifiable {
+    let id: UUID
+    let originalIndex: Int
+    let image: UIImage
+    let totalScore: Int // 0..100
+    let sharpnessScore: Int
+    let lightingScore: Int
+    let compositionScore: Int
+    let colorScore: Int
+    let faceScore: Int? // nil if no face detected
+    let hasFace: Bool
+    let headline: String
+    let verdict: String
+    let tips: [String]
+}
+
+enum FaceAnonymizeStyle: String, CaseIterable, Identifiable {
+    case twirl = "Wirbel"
+    case blur = "Verschwommen"
+    case pixel = "Pixel"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .twirl: return "tornado"
+        case .blur: return "drop.fill"
+        case .pixel: return "squareshape.split.3x3"
+        }
+    }
+}
+
+struct FaceMaskTarget: Identifiable, Equatable {
+    let id: UUID
+    /// Normalized bounding box in UIImage top-left coordinates (0..1)
+    var normalizedRect: CGRect
+    var isEnabled: Bool
+    let isAutoDetected: Bool
+}
+
+enum EditorFilterPreset: String, CaseIterable, Identifiable {
+    case original = "Original"
+    case blackAndWhite = "Schwarz-Weiß"
+    case noir = "Noir"
+    case warmFilm = "Film Warm"
+    case coolStudio = "Kühl"
+    case vivid = "Lebendig"
+    case fade = "Matt"
+    case chrome = "Chrom"
+
+    var id: String { rawValue }
+}
+
+struct ColorAdjustments: Equatable {
+    var exposure: Double = 0.0      // -1.5 ... +1.5
+    var brightness: Double = 0.0    // -0.35 ... +0.35
+    var contrast: Double = 1.0      // 0.6 ... 1.5
+    var saturation: Double = 1.0    // 0.0 ... 2.0
+    var warmth: Double = 0.0        // -1.0 (kühl) ... +1.0 (warm)
+    var tint: Double = 0.0          // -1.0 (grün) ... +1.0 (magenta)
+    var vibrance: Double = 0.0      // -1.0 ... +1.0
+    var sharpness: Double = 0.0     // 0.0 ... 1.5
+    var vignette: Double = 0.0      // 0.0 ... 1.5
+
+    var isDefault: Bool {
+        self == ColorAdjustments()
+    }
 }
 
 // MARK: - System Storage Checklist Guide
@@ -297,6 +453,9 @@ final class CleanerSettings: ObservableObject {
     @Published var thoroughLockscreenScan: Bool {
         didSet { UserDefaults.standard.set(thoroughLockscreenScan, forKey: Keys.thoroughLockscreen) }
     }
+    @Published var blurSensitivity: BlurSensitivity {
+        didSet { UserDefaults.standard.set(blurSensitivity.rawValue, forKey: Keys.blurSensitivity) }
+    }
     @Published var minLargeVideoMB: Int {
         didSet { UserDefaults.standard.set(minLargeVideoMB, forKey: Keys.minLargeVideoMB) }
     }
@@ -308,6 +467,7 @@ final class CleanerSettings: ObservableObject {
         static let appearance = "qc_appearance"
         static let protectFavorites = "qc_protect_favorites"
         static let thoroughLockscreen = "qc_thorough_lockscreen"
+        static let blurSensitivity = "qc_blur_sensitivity"
         static let minLargeVideoMB = "qc_min_video_mb"
         static let minLongVideoMinutes = "qc_min_video_min"
     }
@@ -327,6 +487,9 @@ final class CleanerSettings: ObservableObject {
         } else {
             self.thoroughLockscreenScan = UserDefaults.standard.bool(forKey: Keys.thoroughLockscreen)
         }
+
+        let savedBlur = UserDefaults.standard.string(forKey: Keys.blurSensitivity) ?? BlurSensitivity.balanced.rawValue
+        self.blurSensitivity = BlurSensitivity(rawValue: savedBlur) ?? .balanced
 
         let mb = UserDefaults.standard.integer(forKey: Keys.minLargeVideoMB)
         self.minLargeVideoMB = mb > 0 ? mb : 50

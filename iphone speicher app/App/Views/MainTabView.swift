@@ -3,8 +3,9 @@ import SwiftUI
 enum CleanerTab: Int {
     case dashboard = 0
     case media = 1
-    case swipe = 2
-    case system = 3
+    case aiStudio = 2
+    case swipe = 3
+    case system = 4
 }
 
 struct MainTabView: View {
@@ -15,7 +16,7 @@ struct MainTabView: View {
     @StateObject private var contactsCleaner = ContactsCleanerService()
 
     @State private var activeTab: CleanerTab = .dashboard
-    @State private var activeMediaCategory: CleanCategory = .lockscreen
+    @State private var activeMediaCategory: CleanCategory = .tempPhotos
     @State private var showSettingsSheet: Bool = false
 
     // Minimalist Studio Launch Reveal (~0.85s, tap to skip)
@@ -37,6 +38,9 @@ struct MainTabView: View {
                     onOpenCategory: { category in
                         activeMediaCategory = category
                         activeTab = .media
+                    },
+                    onOpenAIStudio: {
+                        activeTab = .aiStudio
                     },
                     onOpenSystemTab: {
                         activeTab = .system
@@ -61,6 +65,12 @@ struct MainTabView: View {
                     Label("Medien", systemImage: "square.grid.2x2.fill")
                 }
                 .tag(CleanerTab.media)
+
+                AIStudioView(onToast: showToast)
+                    .tabItem {
+                        Label("KI-Studio", systemImage: "wand.and.stars")
+                    }
+                    .tag(CleanerTab.aiStudio)
 
                 SwipeCleanView(
                     scanner: scanner,
@@ -114,7 +124,7 @@ struct MainTabView: View {
                             Text("Quizz Cleaner")
                                 .font(.system(size: 26, weight: .bold, design: .rounded))
                                 .foregroundColor(StudioColors.inkPrimary)
-                            Text("Aufgeräumt. Lokal. Sicher.")
+                            Text("Aufgeräumt. Smart. Lokal.")
                                 .font(.system(size: 13.5, weight: .medium))
                                 .foregroundColor(StudioColors.inkSecondary)
                         }
@@ -137,7 +147,6 @@ struct MainTabView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
                 dismissSplashImmediately()
             }
-            // If user already granted photo permission, start a fresh scan right away
             if scanner.hasPhotoAccess && !scanner.hasCompletedScan && !scanner.isScanning {
                 scanner.startScan(settings: settings)
             }

@@ -11,6 +11,7 @@ struct MediaHubView: View {
     @State private var inspectedItem: MediaItem? = nil
     @State private var isDeleting: Bool = false
     @State private var convertingLiveID: String? = nil
+    @State private var selectedTempKind: TempPhotoKind = .all
 
     private let gridColumns = [
         GridItem(.flexible(), spacing: 8),
@@ -145,6 +146,8 @@ struct MediaHubView: View {
     @ViewBuilder
     private func categoryBody(for category: CleanCategory) -> some View {
         switch category {
+        case .tempPhotos:
+            tempPhotosSection
         case .lockscreen:
             lockscreenSection
         case .largeVideos:
@@ -191,17 +194,187 @@ struct MediaHubView: View {
                 emptySubtitle: "Dein Screenshot-Ordner ist komplett aufgeräumt."
             )
         case .blurryDark:
-            flatGridSection(
-                items: scanner.blurryDarkItems,
-                category: .blurryDark,
-                infoBanner: "Automatisch erkannte verwackelte Bilder und schwarze Hosentaschen-Fotos. Favoriten bleiben geschützt.",
-                extraActionTitle: nil,
-                extraAction: nil,
-                emptyTitle: "Keine unscharfen Fotos",
-                emptySubtitle: "Keine verwackelten oder komplett schwarzen Bilder gefunden."
-            )
+            blurryDarkProSection
         case .liveAndRaw:
             liveAndRawSection
+        }
+    }
+
+    // MARK: - 0. Smart AI Temp-Photos Section (Tickets, TV, Homescreens, Lockscreens, Receipts)
+
+    private var filteredTempPhotos: [MediaItem] {
+        if selectedTempKind == .all {
+            return scanner.tempPhotoItems
+        }
+        return scanner.tempPhotoItems.filter { $0.tempPhotoKind == selectedTempKind }
+    }
+
+    private var tempPhotosSection: some View {
+        VStack(spacing: 14) {
+            StudioCard(padding: 14, cornerRadius: 18) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        CategoryIconBadge(systemName: "wand.and.stars", tint: StudioColors.teal, size: 38)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("KI Temp-Fotos Erkennung")
+                                .font(.system(size: 15, weight: .bold, design: .rounded))
+                                .foregroundColor(StudioColors.inkPrimary)
+                            let bytes = filteredTempPhotos.reduce(Int64(0)) { $0 + $1.fileSize }
+                            Text("\(filteredTempPhotos.count) kurzlebige Fotos • \(CleanerFormat.bytes(bytes))")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(StudioColors.teal)
+                                .monospacedDigit()
+                        }
+                        Spacer()
+                    }
+
+                    Text("Erkennt lokal per Vision-KI kurzlebige Fotos wie Zugtickets, QR-Codes, abfotografierte Fernseher, Homescreens, Sperrbildschirme & Kassenbons. Favoriten & echte Porträts bleiben geschützt.")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(StudioColors.inkSecondary)
+
+                    // Subcategory Filter Pills
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            ForEach(TempPhotoKind.allCases) { kind in
+                                let active = selectedTempKind == kind
+                                let kCount = kind == .all
+                                    ? scanner.tempPhotoItems.count
+                                    : scanner.tempPhotoItems.filter { $0.tempPhotoKind == kind }.count
+                                Button {
+                                    CleanerHaptics.selection()
+                                    selectedTempKind = kind
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: kind.icon)
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Text("\(kind.rawValue)\(kCount > 0 ? " (\(kCount))" : "")")
+                                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                    }
+                                    .foregroundColor(active ? .white : StudioColors.inkPrimary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(active ? StudioColors.teal : StudioColors.surfaceMuted))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    if !filteredTempPhotos.isEmpty {
+                        HStack(spacing: 8) {
+                            Button {
+                                selectAll(in: filteredTempPhotos)
+                            } label: {
+                                Label("Alle wählen", systemImage: "checkmark.circle")
+                            }
+                            .buttonStyle(StudioSecondaryButtonStyle())
+
+                            Button("Älter als 7 Tage") {
+                                let cutoff = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
+                                let oldIDs = filteredTempPhotos.filter {
+                                    (!settings.protectFavorites || !$0.isFavorite) && ($0.creationDate ?? Date()) < cutoff
+                                }.map(\.id)
+                                selectedIDs.formUnion(oldIDs)
+                                CleanerHaptics.medium()
+                                onToast("checkmark.circle.fill", "\(oldIDs.count) Temp-Fotos (> 7 Tage) markiert", StudioColors.teal)
+                            }
+                            .buttonStyle(StudioSecondaryButtonStyle())
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+
+            if filteredTempPhotos.isEmpty {
+                CleanEmptyStateCard(
+                    icon: "wand.and.stars",
+                    title: selectedTempKind == .all ? "Keine Temp-Fotos gefunden" : "Keine Funde bei „\(selectedTempKind.rawValue)“",
+                    subtitle: "Super sauber! Keine kurzlebigen Tickets, TV-Fotos, Zettel oder Homescreens in dieser Auswahl.",
+                    tint: StudioColors.teal
+                )
+                .padding(.horizontal, 16)
+            } else {
+                LazyVGrid(columns: gridColumns, spacing: 8) {
+                    ForEach(filteredTempPhotos) { item in
+                        photoGridTile(item: item, accent: StudioColors.teal, showBadgeOverlay: true, tallAspect: item.tempPhotoKind == .lockscreen || item.tempPhotoKind == .homescreen)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    // MARK: - Pro Blurry & Dark Pocket Section (Snapchat & Bokeh Filter Immune!)
+
+    private var blurryDarkProSection: some View {
+        VStack(spacing: 14) {
+            StudioCard(padding: 14, cornerRadius: 18) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Echte Unschärfe-Erkennung v2")
+                                .font(.system(size: 15, weight: .bold, design: .rounded))
+                                .foregroundColor(StudioColors.inkPrimary)
+                            Text("\(scanner.blurryDarkItems.count) Funde • \(CleanerFormat.bytes(scanner.blurryDarkBytes))")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(StudioColors.rose)
+                                .monospacedDigit()
+                        }
+                        Spacer()
+                    }
+
+                    Text("Prüft 16 Bildbereiche, Kanten-Kontrast & Gesichts-Fokus separat — Snapchat-Beauty-Filter, Story-Texte & Porträt-Bokeh werden automatisch ignoriert.")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(StudioColors.inkSecondary)
+
+                    HStack(spacing: 8) {
+                        Picker("Stufe", selection: $settings.blurSensitivity) {
+                            ForEach(BlurSensitivity.allCases) { level in
+                                Text(level.shortLabel).tag(level)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Button {
+                            CleanerHaptics.medium()
+                            scanner.startScan(settings: settings)
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(8)
+                                .background(Circle().fill(StudioColors.rose))
+                        }
+                    }
+
+                    if !scanner.blurryDarkItems.isEmpty {
+                        Button {
+                            selectAll(in: scanner.blurryDarkItems)
+                        } label: {
+                            Label("Alle auswählen", systemImage: "checkmark.circle")
+                        }
+                        .buttonStyle(StudioSecondaryButtonStyle())
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+
+            if scanner.blurryDarkItems.isEmpty {
+                CleanEmptyStateCard(
+                    icon: "checkmark.seal.fill",
+                    title: "Keine echt unscharfen Fotos",
+                    subtitle: "Deine Bilder sind scharf — verwackelte Fehlaufnahmen oder schwarze Hosentaschen-Fotos wurden nicht gefunden.",
+                    tint: StudioColors.rose
+                )
+                .padding(.horizontal, 16)
+            } else {
+                LazyVGrid(columns: gridColumns, spacing: 8) {
+                    ForEach(scanner.blurryDarkItems) { item in
+                        photoGridTile(item: item, accent: StudioColors.rose, showBadgeOverlay: true, tallAspect: false)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
         }
     }
 
@@ -257,7 +430,7 @@ struct MediaHubView: View {
             } else {
                 LazyVGrid(columns: gridColumns, spacing: 8) {
                     ForEach(scanner.lockscreenItems) { item in
-                        photoGridTile(item: item, accent: StudioColors.indigo, showConfidence: true)
+                        photoGridTile(item: item, accent: StudioColors.indigo, showBadgeOverlay: true, tallAspect: true)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -468,7 +641,7 @@ struct MediaHubView: View {
 
                 LazyVGrid(columns: gridColumns, spacing: 8) {
                     ForEach(items) { item in
-                        photoGridTile(item: item, accent: category.accent, showConfidence: false)
+                        photoGridTile(item: item, accent: category.accent, showBadgeOverlay: false, tallAspect: false)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -595,7 +768,7 @@ struct MediaHubView: View {
 
     // MARK: - Reusable Photo Grid Tile
 
-    private func photoGridTile(item: MediaItem, accent: Color, showConfidence: Bool) -> some View {
+    private func photoGridTile(item: MediaItem, accent: Color, showBadgeOverlay: Bool, tallAspect: Bool) -> some View {
         let isSelected = selectedIDs.contains(item.id)
 
         return GeometryReader { geo in
@@ -611,11 +784,11 @@ struct MediaHubView: View {
                 VStack {
                     Spacer()
                     LinearGradient(
-                        colors: [.clear, Color.black.opacity(0.62)],
+                        colors: [.clear, Color.black.opacity(0.68)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: 46)
+                    .frame(height: 50)
                 }
                 .allowsHitTesting(false)
 
@@ -639,12 +812,7 @@ struct MediaHubView: View {
                     // Bottom Row: Size/Badge + Preview Button
                     HStack(alignment: .bottom, spacing: 4) {
                         VStack(alignment: .leading, spacing: 2) {
-                            if showConfidence, let badge = item.badgeText {
-                                Text(badge)
-                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                    .foregroundColor(.white)
-                                    .lineLimit(1)
-                            } else if let badge = item.badgeText, selectedCategory == .blurryDark {
+                            if showBadgeOverlay, let badge = item.badgeText {
                                 Text(badge)
                                     .font(.system(size: 9.5, weight: .bold, design: .rounded))
                                     .foregroundColor(.white)
@@ -676,7 +844,7 @@ struct MediaHubView: View {
                     .strokeBorder(isSelected ? StudioColors.rose : Color.clear, lineWidth: 2.5)
             )
         }
-        .aspectRatio(showConfidence ? 0.62 : 0.85, contentMode: .fit)
+        .aspectRatio(tallAspect ? 0.62 : 0.85, contentMode: .fit)
     }
 
     // MARK: - Floating Deletion Bar

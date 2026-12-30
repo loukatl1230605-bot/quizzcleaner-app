@@ -9,8 +9,8 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     TARGETED_DEVICE_FAMILY: "1,2"
-    MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "2.0.0"
+    CURRENT_PROJECT_VERSION: "2"
     DEVELOPMENT_TEAM: ""
     ENABLE_BITCODE: NO
     GENERATE_INFOPLIST_FILE: NO
@@ -27,8 +27,8 @@ targets:
       properties:
         CFBundleDisplayName: Quizz Cleaner
         CFBundleName: Quizz Cleaner
-        CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "2.0.0"
+        CFBundleVersion: "2"
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:
@@ -38,12 +38,15 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        NSPhotoLibraryUsageDescription: "Quizz Cleaner scannt deine Fotos & Videos komplett lokal auf dem iPhone, um Duplikate, Sperrbildschirm-Fotos, große Videos und unscharfe Bilder sicher aufzuräumen."
-        NSPhotoLibraryAddUsageDescription: "Quizz Cleaner speichert komprimierte Videos und umgewandelte Fotos direkt in deiner Mediathek, damit du die großen Originale sicher löschen kannst."
-        NSContactsUsageDescription: "Quizz Cleaner sucht optional lokal nach doppelten oder unvollständigen Kontakten, damit dein Adressbuch sauber bleibt."
+        NSPhotoLibraryUsageDescription: "Quizz Cleaner analysiert deine Fotos & Videos komplett lokal auf dem iPhone, um Temp-Fotos, Sperrbildschirme, Duplikate, große Videos und unscharfe Bilder aufzuräumen sowie Fotos im KI-Studio zu bewerten und zu bearbeiten."
+        NSPhotoLibraryAddUsageDescription: "Quizz Cleaner speichert deine bearbeiteten Fotos, komprimierten Videos und umgewandelten Bilder direkt in deiner Mediathek."
+        NSContactsUsageDescription: "Quizz Cleaner prüft lokal dein Adressbuch auf doppelte Namen mit unterschiedlichen Nummern sowie ungültige oder unvollständige Einträge."
         LSApplicationQueriesSchemes:
           - photos-redirect
           - shareddocuments
+          - whatsapp
+          - sms
+          - tel
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.quizz.cleaner

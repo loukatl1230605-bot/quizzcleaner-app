@@ -2,6 +2,7 @@ import SwiftUI
 
 enum SwipeDeckSource: Hashable {
     case allPhotos
+    case tempPhotos
     case lockscreens
     case screenshots
     case blurryDark
@@ -10,6 +11,7 @@ enum SwipeDeckSource: Hashable {
     var title: String {
         switch self {
         case .allPhotos: return "Alle Fotos"
+        case .tempPhotos: return "Temp-Fotos (KI)"
         case .lockscreens: return "Sperrbildschirme"
         case .screenshots: return "Screenshots"
         case .blurryDark: return "Unscharf & Dunkel"
@@ -55,6 +57,8 @@ struct SwipeCleanView: View {
         switch deckSource {
         case .allPhotos:
             base = scanner.allPhotoItems
+        case .tempPhotos:
+            base = scanner.tempPhotoItems
         case .lockscreens:
             base = scanner.lockscreenItems
         case .screenshots:
@@ -148,6 +152,7 @@ struct SwipeCleanView: View {
             Menu {
                 Section("Kategorien") {
                     Button("Alle Fotos (\(scanner.allPhotoItems.count))") { deckSource = .allPhotos }
+                    Button("Temp-Fotos KI (\(scanner.tempPhotoItems.count))") { deckSource = .tempPhotos }
                     Button("Sperrbildschirme (\(scanner.lockscreenItems.count))") { deckSource = .lockscreens }
                     Button("Screenshots (\(scanner.screenshotItems.count))") { deckSource = .screenshots }
                     Button("Unscharf & Dunkel (\(scanner.blurryDarkItems.count))") { deckSource = .blurryDark }

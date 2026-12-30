@@ -6,6 +6,7 @@ struct DashboardView: View {
     @ObservedObject var storageMonitor: StorageMonitorService
     @ObservedObject var settings: CleanerSettings
     let onOpenCategory: (CleanCategory) -> Void
+    let onOpenAIStudio: () -> Void
     let onOpenSystemTab: () -> Void
     let onOpenSettings: () -> Void
 
@@ -43,6 +44,9 @@ struct DashboardView: View {
                         if storageMonitor.totalFreedBytesLifetime > 0 {
                             lifetimeSavingsCard
                         }
+
+                        // KI-Studio Feature Spotlight Card
+                        aiStudioShortcutCard
 
                         // Smart Category Bento Grid
                         VStack(alignment: .leading, spacing: 12) {
@@ -420,6 +424,46 @@ struct DashboardView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 102, alignment: .topLeading)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - KI-Studio Quick Shortcut Card
+
+    private var aiStudioShortcutCard: some View {
+        Button {
+            CleanerHaptics.light()
+            onOpenAIStudio()
+        } label: {
+            StudioCard(padding: 15, cornerRadius: 20) {
+                HStack(spacing: 13) {
+                    CategoryIconBadge(systemName: "wand.and.stars", tint: StudioColors.indigo, size: 44)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("KI-Meinung & Foto-Studio")
+                                .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                                .foregroundColor(StudioColors.inkPrimary)
+                            Text("NEU")
+                                .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(StudioColors.indigo))
+                        }
+                        Text("Bestes aus 5 Bildern küren, Gesichter verwirbeln/blurren, eigene Filter & Objekte smart entfernen")
+                            .font(.system(size: 12.5))
+                            .foregroundColor(StudioColors.inkSecondary)
+                            .lineLimit(2)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(StudioColors.inkTertiary)
+                }
             }
         }
         .buttonStyle(.plain)

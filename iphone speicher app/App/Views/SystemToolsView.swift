@@ -188,20 +188,20 @@ struct SystemToolsView: View {
         }
     }
 
-    // MARK: - 2. Contacts Cleaner
+    // MARK: - 2. Smart Contacts & Number Activity Checker
 
     private var contactsCleanerCard: some View {
         StudioCard(padding: 16, cornerRadius: 20) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
-                    CategoryIconBadge(systemName: "person.2.fill", tint: StudioColors.teal, size: 42)
+                    CategoryIconBadge(systemName: "person.badge.shield.checkmark.fill", tint: StudioColors.teal, size: 42)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Kontakte aufräumen")
+                        Text("Kontakte & Nummern-Check")
                             .font(.system(size: 16, weight: .bold, design: .rounded))
                             .foregroundColor(StudioColors.inkPrimary)
                         Text(contactsCleaner.hasScanned
-                             ? "\(contactsCleaner.totalContactsCount) geprüft • \(contactsCleaner.totalIssuesCount) Funde"
-                             : "Findet doppelte & leere Einträge im Adressbuch")
+                             ? "\(contactsCleaner.totalContactsCount) geprüft • \(contactsCleaner.totalIssuesCount) Auffälligkeiten"
+                             : "Findet alte/neue Nummern unter gleichem Namen & kaputte Nummern")
                             .font(.system(size: 12.5))
                             .foregroundColor(StudioColors.inkSecondary)
                     }
@@ -214,7 +214,7 @@ struct SystemToolsView: View {
                         if contactsCleaner.isScanning {
                             ProgressView()
                         } else {
-                            Text(contactsCleaner.hasScanned ? "Neu prüfen" : "Scannen")
+                            Text(contactsCleaner.hasScanned ? "Neu prüfen" : "Prüfen")
                                 .font(.system(size: 13, weight: .bold, design: .rounded))
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 13)
@@ -225,6 +225,19 @@ struct SystemToolsView: View {
                     .disabled(contactsCleaner.isScanning)
                 }
 
+                // Transparent info box on live carrier check vs 1-Tap WhatsApp/iMessage verification
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundColor(StudioColors.sky)
+                        .padding(.top, 1)
+                    Text("Mobilfunknetze erlauben Apps keine stille SIM-Abfrage. Dafür erkennt Quizz Cleaner automatisch Personen mit mehreren verschiedenen Nummern — und mit 1 Tippen prüfst du sofort in WhatsApp oder iMessage, welche Nummer noch aktiv ist, und löschst gezielt nur die veraltete!")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(StudioColors.inkSecondary)
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 12).fill(StudioColors.sky.opacity(0.09)))
+
                 if let msg = contactsCleaner.statusMessage {
                     Text(msg)
                         .font(.system(size: 12.5, weight: .medium))
@@ -232,11 +245,11 @@ struct SystemToolsView: View {
                 }
 
                 if contactsCleaner.hasScanned {
-                    if contactsCleaner.duplicateGroups.isEmpty && contactsCleaner.incompleteContacts.isEmpty {
+                    if contactsCleaner.totalIssuesCount == 0 {
                         HStack(spacing: 8) {
                             Image(systemName: "checkmark.seal.fill")
                                 .foregroundColor(StudioColors.emerald)
-                            Text("Dein Adressbuch ist blitzsauber — keine Duplikate gefunden!")
+                            Text("Dein Adressbuch ist blitzsauber — keine Nummern-Konflikte oder kaputten Nummern!")
                                 .font(.system(size: 13, weight: .semibold, design: .rounded))
                                 .foregroundColor(StudioColors.emerald)
                         }
@@ -244,11 +257,160 @@ struct SystemToolsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: 12).fill(StudioColors.emerald.opacity(0.10)))
                     } else {
-                        // Duplicate Contact Groups
-                        if !contactsCleaner.duplicateGroups.isEmpty {
-                            Text("Doppelte Kontakte (\(contactsCleaner.duplicateGroups.count))")
+                        // A. Same Name with 2+ DIFFERENT numbers ("Old vs New Number" Finder!)
+                        if !contactsCleaner.numberConflicts.isEmpty {
+                            Text("Gleicher Name — verschiedene Nummern (\(contactsCleaner.numberConflicts.count))")
                                 .font(.system(size: 13.5, weight: .bold, design: .rounded))
                                 .foregroundColor(StudioColors.inkPrimary)
+
+                            ForEach(Array(contactsCleaner.numberConflicts.prefix(30))) { conflict in
+                                VStack(alignment: .leading, spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(conflict.displayName)
+                                            .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                            .foregroundColor(StudioColors.inkPrimary)
+                                        Text(conflict.reason)
+                                            .font(.system(size: 11.5))
+                                            .foregroundColor(StudioColors.indigo)
+                                    }
+
+                                    ForEach(conflict.entries) { entry in
+                                        VStack(alignment: .leading, spacing: 7) {
+                                            HStack {
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(entry.rawNumber)
+                                                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                                                        .monospacedDigit()
+                                                        .foregroundColor(StudioColors.inkPrimary)
+                                                    Text(entry.label + (entry.isLikelyMobile ? " • Mobil" : ""))
+                                                        .font(.system(size: 11))
+                                                        .foregroundColor(StudioColors.inkSecondary)
+                                                }
+                                                Spacer()
+                                                Button {
+                                                    Task {
+                                                        let res = await contactsCleaner.removePhoneEntry(entry)
+                                                        onToast(
+                                                            res.success ? "trash.fill" : "exclamationmark.triangle.fill",
+                                                            res.message,
+                                                            res.success ? StudioColors.emerald : StudioColors.rose
+                                                        )
+                                                    }
+                                                } label: {
+                                                    HStack(spacing: 4) {
+                                                        Image(systemName: "trash")
+                                                            .font(.system(size: 11, weight: .bold))
+                                                        Text("Löschen")
+                                                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                                    }
+                                                    .foregroundColor(StudioColors.rose)
+                                                    .padding(.horizontal, 9)
+                                                    .padding(.vertical, 5)
+                                                    .background(Capsule().fill(StudioColors.rose.opacity(0.12)))
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+
+                                            // 1-Tap Live Verification Strip (WhatsApp / iMessage / Call)
+                                            HStack(spacing: 7) {
+                                                if let waURL = ContactsCleanerService.whatsAppCheckURL(for: entry) {
+                                                    Button {
+                                                        UIApplication.shared.open(waURL)
+                                                    } label: {
+                                                        Label("WhatsApp-Check", systemImage: "message.fill")
+                                                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                                                            .foregroundColor(StudioColors.emerald)
+                                                            .padding(.horizontal, 9)
+                                                            .padding(.vertical, 5)
+                                                            .background(Capsule().fill(StudioColors.emerald.opacity(0.12)))
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                }
+
+                                                if let smsURL = ContactsCleanerService.iMessageCheckURL(for: entry) {
+                                                    Button {
+                                                        UIApplication.shared.open(smsURL)
+                                                    } label: {
+                                                        Label("iMessage", systemImage: "bubble.left.fill")
+                                                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                                                            .foregroundColor(StudioColors.sky)
+                                                            .padding(.horizontal, 9)
+                                                            .padding(.vertical, 5)
+                                                            .background(Capsule().fill(StudioColors.sky.opacity(0.12)))
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                }
+
+                                                if let telURL = ContactsCleanerService.callCheckURL(for: entry) {
+                                                    Button {
+                                                        UIApplication.shared.open(telURL)
+                                                    } label: {
+                                                        Image(systemName: "phone.fill")
+                                                            .font(.system(size: 11, weight: .bold))
+                                                            .foregroundColor(StudioColors.inkSecondary)
+                                                            .padding(.horizontal, 9)
+                                                            .padding(.vertical, 5)
+                                                            .background(Capsule().fill(StudioColors.surface))
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                }
+                                            }
+                                        }
+                                        .padding(10)
+                                        .background(RoundedRectangle(cornerRadius: 12).fill(StudioColors.surface))
+                                    }
+                                }
+                                .padding(12)
+                                .background(RoundedRectangle(cornerRadius: 15).fill(StudioColors.surfaceMuted.opacity(0.75)))
+                            }
+                        }
+
+                        // B. Invalid / Broken Phone Numbers
+                        if !contactsCleaner.invalidNumbers.isEmpty {
+                            Text("Ungültige / kaputte Nummern (\(contactsCleaner.invalidNumbers.count))")
+                                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                .foregroundColor(StudioColors.inkPrimary)
+                                .padding(.top, 4)
+
+                            ForEach(Array(contactsCleaner.invalidNumbers.prefix(25))) { entry in
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(entry.contactName) • \(entry.rawNumber)")
+                                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                            .foregroundColor(StudioColors.inkPrimary)
+                                        Text(entry.formatHint ?? "Ungültiges Nummernformat")
+                                            .font(.system(size: 11.5))
+                                            .foregroundColor(StudioColors.rose)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        Task {
+                                            let res = await contactsCleaner.removePhoneEntry(entry)
+                                            onToast(
+                                                res.success ? "trash.fill" : "exclamationmark.triangle.fill",
+                                                res.message,
+                                                res.success ? StudioColors.emerald : StudioColors.rose
+                                            )
+                                        }
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundColor(StudioColors.rose)
+                                            .padding(8)
+                                            .background(Circle().fill(StudioColors.rose.opacity(0.12)))
+                                    }
+                                }
+                                .padding(10)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(StudioColors.surfaceMuted.opacity(0.65)))
+                            }
+                        }
+
+                        // C. Exact Duplicate Number Cards (Optional Cleanup)
+                        if !contactsCleaner.duplicateGroups.isEmpty {
+                            Text("Identische Doppel-Kontakte (\(contactsCleaner.duplicateGroups.count))")
+                                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                .foregroundColor(StudioColors.inkPrimary)
+                                .padding(.top, 4)
 
                             ForEach(contactsCleaner.duplicateGroups) { group in
                                 HStack(spacing: 10) {
@@ -256,16 +418,16 @@ struct SystemToolsView: View {
                                         Text(group.matchReason)
                                             .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                                             .foregroundColor(StudioColors.inkPrimary)
-                                        Text("\(group.contacts.count) Einträge werden sicher zusammengeführt")
+                                        Text("\(group.contacts.count) Einträge mit exakt gleicher Nummer")
                                             .font(.system(size: 11.5))
                                             .foregroundColor(StudioColors.inkSecondary)
                                     }
                                     Spacer()
-                                    Button("Zusammenführen") {
+                                    Button("Bereinigen") {
                                         Task {
                                             let ok = await contactsCleaner.mergeDuplicateGroup(group)
                                             if ok {
-                                                onToast("person.2.fill", "Kontakt sicher zusammengeführt", StudioColors.teal)
+                                                onToast("person.2.fill", "Doppelten Kontakt bereinigt", StudioColors.teal)
                                             }
                                         }
                                     }
@@ -280,9 +442,9 @@ struct SystemToolsView: View {
                             }
                         }
 
-                        // Incomplete Contacts
+                        // D. Incomplete Contacts
                         if !contactsCleaner.incompleteContacts.isEmpty {
-                            Text("Unvollständige Kontakte (\(contactsCleaner.incompleteContacts.count))")
+                            Text("Leere / unvollständige Kontakte (\(contactsCleaner.incompleteContacts.count))")
                                 .font(.system(size: 13.5, weight: .bold, design: .rounded))
                                 .foregroundColor(StudioColors.inkPrimary)
                                 .padding(.top, 4)
@@ -508,6 +670,26 @@ struct CleanerSettingsSheet: View {
 
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
+                                        Text("Unschärfe-Empfindlichkeit")
+                                            .font(.system(size: 14.5, weight: .semibold))
+                                            .foregroundColor(StudioColors.inkPrimary)
+                                        Text("Snapchat-Filter & Bokeh werden ignoriert")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(StudioColors.inkSecondary)
+                                    }
+                                    Spacer()
+                                    Picker("Stufe", selection: $settings.blurSensitivity) {
+                                        ForEach(BlurSensitivity.allCases) { level in
+                                            Text(level.shortLabel).tag(level)
+                                        }
+                                    }
+                                    .pickerStyle(.menu)
+                                }
+
+                                Divider().background(StudioColors.hairline)
+
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
                                         Text("„Große Videos“ ab")
                                             .font(.system(size: 14.5, weight: .semibold))
                                             .foregroundColor(StudioColors.inkPrimary)
@@ -556,7 +738,7 @@ struct CleanerSettingsSheet: View {
                                     Text("Quizz Cleaner")
                                         .font(.system(size: 16, weight: .bold, design: .rounded))
                                         .foregroundColor(StudioColors.inkPrimary)
-                                    Text("Version 1.0 • 100 % lokal, ohne Werbung & ohne Cloud-Upload.")
+                                    Text("Version 2.0 • 100 % lokal, mit KI-Studio & Smart-Entferner.")
                                         .font(.system(size: 12))
                                         .foregroundColor(StudioColors.inkSecondary)
                                 }

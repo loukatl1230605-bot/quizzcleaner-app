@@ -7,7 +7,14 @@ final class ContactsCleanerService: ObservableObject {
     @Published private(set) var isScanning: Bool = false
     @Published private(set) var hasScanned: Bool = false
     @Published private(set) var totalContactsCount: Int = 0
+
+    /// Same person saved with 2+ DIFFERENT phone numbers (classic "new number saved under same name"!).
+    @Published private(set) var numberConflicts: [ContactNumberConflict] = []
+    /// Broken, too short, placeholder, or invalidly formatted phone numbers.
+    @Published private(set) var invalidNumbers: [ContactPhoneEntry] = []
+    /// Identical duplicate contact cards.
     @Published private(set) var duplicateGroups: [ContactDuplicateGroup] = []
+    /// Contacts missing name or missing both phone and email.
     @Published private(set) var incompleteContacts: [ContactRecord] = []
     @Published private(set) var statusMessage: String? = nil
 
@@ -21,7 +28,7 @@ final class ContactsCleanerService: ObservableObject {
     }
 
     var totalIssuesCount: Int {
-        duplicateGroups.count + incompleteContacts.count
+        numberConflicts.count + invalidNumbers.count + duplicateGroups.count + incompleteContacts.count
     }
 
     func refreshStatus() {
@@ -57,7 +64,7 @@ final class ContactsCleanerService: ObservableObject {
         isScanning = true
         statusMessage = nil
 
-        let result = await Task.detached(priority: .userInitiated) { () -> (Int, [ContactDuplicateGroup], [ContactRecord], String?) in
+        let result = await Task.detached(priority: .userInitiated) { () -> (Int, [ContactNumberConflict], [ContactPhoneEntry], [ContactDuplicateGroup], [ContactRecord], String?) in
             let bgStore = CNContactStore()
             let keys: [CNKeyDescriptor] = [
                 CNContactIdentifierKey as CNKeyDescriptor,
@@ -70,6 +77,7 @@ final class ContactsCleanerService: ObservableObject {
 
             let request = CNContactFetchRequest(keysToFetch: keys)
             var allRecords: [ContactRecord] = []
+            var allPhoneEntries: [ContactPhoneEntry] = []
 
             do {
                 try bgStore.enumerateContacts(with: request) { contact, _ in
@@ -89,25 +97,85 @@ final class ContactsCleanerService: ObservableObject {
                         phones: phones,
                         emails: emails
                     ))
+
+                    for (idx, labeled) in contact.phoneNumbers.enumerated() {
+                        let raw = labeled.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !raw.isEmpty else { continue }
+                        let norm = Self.normalizePhone(raw)
+                        let intl = Self.toInternationalDigits(raw)
+                        let validation = Self.validatePhone(raw: raw, normalized: norm)
+                        let localizedLabel = CNLabeledValue<NSString>.localizedString(forLabel: labeled.label ?? "")
+                        let cleanLabel = localizedLabel.isEmpty ? "Telefon" : localizedLabel
+
+                        allPhoneEntries.append(ContactPhoneEntry(
+                            id: "\(contact.identifier)_p\(idx)_\(norm)",
+                            contactID: contact.identifier,
+                            contactName: fullName.isEmpty ? "(Ohne Namen)" : fullName,
+                            rawNumber: raw,
+                            normalizedDigits: norm,
+                            internationalDigits: intl,
+                            label: cleanLabel,
+                            isLikelyMobile: Self.isLikelyMobileNumber(normalized: norm),
+                            isValidFormat: validation.isValid,
+                            formatHint: validation.hint
+                        ))
+                    }
                 }
             } catch {
-                return (0, [], [], "Kontakte konnten nicht gelesen werden: \(error.localizedDescription)")
+                return (0, [], [], [], [], "Kontakte konnten nicht gelesen werden: \(error.localizedDescription)")
             }
 
-            // 1. Incomplete contacts: missing name OR missing both phone & email
+            // 1. Invalid / broken phone numbers
+            let invalid = allPhoneEntries.filter { !$0.isValidFormat }
+
+            // 2. Number Conflicts: Same normalized name with 2+ DIFFERENT phone numbers!
+            // Catches both: two separate contacts with same name & old/new numbers,
+            // AND one contact with multiple different mobile numbers!
+            var entriesByName: [String: [ContactPhoneEntry]] = [:]
+            for entry in allPhoneEntries {
+                let normName = entry.contactName.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                guard normName.count >= 2, normName != "(ohne namen)" else { continue }
+                entriesByName[normName, default: []].append(entry)
+            }
+
+            var conflicts: [ContactNumberConflict] = []
+            for (normName, list) in entriesByName {
+                // Keep unique normalized numbers
+                var seenNums = Set<String>()
+                var distinctEntries: [ContactPhoneEntry] = []
+                for e in list where !e.normalizedDigits.isEmpty {
+                    if seenNums.insert(e.normalizedDigits).inserted {
+                        distinctEntries.append(e)
+                    }
+                }
+                guard distinctEntries.count >= 2 else { continue }
+
+                let distinctContactIDs = Set(distinctEntries.map(\.contactID))
+                let mobileCount = distinctEntries.filter(\.isLikelyMobile).count
+
+                // Flag whenever same person exists as multiple cards with different numbers OR has 2+ mobile numbers
+                if distinctContactIDs.count >= 2 || mobileCount >= 2 {
+                    let reason = distinctContactIDs.count >= 2
+                        ? "\(distinctContactIDs.count) Kontakte mit gleichem Namen & verschiedenen Nummern"
+                        : "\(mobileCount) verschiedene Handynummern unter einem Namen"
+                    conflicts.append(ContactNumberConflict(
+                        id: "conf_\(normName)",
+                        displayName: distinctEntries[0].contactName,
+                        reason: reason,
+                        entries: distinctEntries
+                    ))
+                }
+            }
+            conflicts.sort { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+
+            // 3. Incomplete contacts: missing name OR missing both phone & email
             let incomplete = allRecords.filter { rec in
                 rec.fullName.isEmpty || (rec.phones.isEmpty && rec.emails.isEmpty)
             }
 
-            // 2. Duplicate contacts by normalized name or normalized phone number
-            var byName: [String: [ContactRecord]] = [:]
+            // 4. Exact duplicate contacts (same normalized phone across multiple cards)
             var byPhone: [String: [ContactRecord]] = [:]
-
             for rec in allRecords {
-                let normName = rec.fullName.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-                if normName.count >= 2 {
-                    byName[normName, default: []].append(rec)
-                }
                 for phone in rec.phones {
                     let normPhone = Self.normalizePhone(phone)
                     if normPhone.count >= 6 {
@@ -116,45 +184,104 @@ final class ContactsCleanerService: ObservableObject {
                 }
             }
 
-            var usedContactIDs = Set<String>()
             var groups: [ContactDuplicateGroup] = []
-
-            for (nameKey, matches) in byName where matches.count >= 2 {
-                let uniqueMatches = Self.dedupeRecords(matches)
-                guard uniqueMatches.count >= 2 else { continue }
-                uniqueMatches.forEach { usedContactIDs.insert($0.id) }
-                groups.append(ContactDuplicateGroup(
-                    id: "name_\(nameKey)",
-                    matchReason: "Gleicher Name: \(uniqueMatches[0].fullName)",
-                    contacts: uniqueMatches
-                ))
-            }
-
             for (phoneKey, matches) in byPhone where matches.count >= 2 {
                 let uniqueMatches = Self.dedupeRecords(matches)
                 guard uniqueMatches.count >= 2 else { continue }
-                let allAlreadyGrouped = uniqueMatches.allSatisfy { usedContactIDs.contains($0.id) }
-                if allAlreadyGrouped { continue }
                 groups.append(ContactDuplicateGroup(
                     id: "phone_\(phoneKey)",
-                    matchReason: "Gleiche Rufnummer: \(uniqueMatches[0].phones.first ?? phoneKey)",
+                    matchReason: "Identische Nummer: \(uniqueMatches[0].phones.first ?? phoneKey)",
                     contacts: uniqueMatches
                 ))
             }
 
-            return (allRecords.count, groups, incomplete, nil)
+            return (allRecords.count, conflicts, invalid, groups, incomplete, nil)
         }.value
 
         totalContactsCount = result.0
-        duplicateGroups = result.1
-        incompleteContacts = result.2
-        statusMessage = result.3
+        numberConflicts = result.1
+        invalidNumbers = result.2
+        duplicateGroups = result.3
+        incompleteContacts = result.4
+        statusMessage = result.5
         hasScanned = true
         isScanning = false
     }
 
-    /// Safely merges all phone numbers & emails of a duplicate group into the first contact,
-    /// then deletes the redundant duplicate cards so no information is ever lost.
+    // MARK: - Live Check Deep Links (WhatsApp, iMessage, Call)
+
+    nonisolated static func whatsAppCheckURL(for entry: ContactPhoneEntry) -> URL? {
+        guard !entry.internationalDigits.isEmpty else { return nil }
+        return URL(string: "https://wa.me/\(entry.internationalDigits)")
+    }
+
+    nonisolated static func iMessageCheckURL(for entry: ContactPhoneEntry) -> URL? {
+        let cleaned = entry.rawNumber.filter { $0.isNumber || $0 == "+" }
+        guard !cleaned.isEmpty else { return nil }
+        return URL(string: "sms:\(cleaned)")
+    }
+
+    nonisolated static func callCheckURL(for entry: ContactPhoneEntry) -> URL? {
+        let cleaned = entry.rawNumber.filter { $0.isNumber || $0 == "+" }
+        guard !cleaned.isEmpty else { return nil }
+        return URL(string: "tel://\(cleaned)")
+    }
+
+    // MARK: - Targeted Single-Number Deletion (No Lame Merging!)
+
+    /// Removes ONLY the outdated/broken phone number from the contact.
+    /// If that was the contact's only phone number and it has no email, cleanly deletes that outdated contact card.
+    func removePhoneEntry(_ entry: ContactPhoneEntry) async -> (success: Bool, message: String) {
+        let keys: [CNKeyDescriptor] = [
+            CNContactIdentifierKey as CNKeyDescriptor,
+            CNContactPhoneNumbersKey as CNKeyDescriptor,
+            CNContactEmailAddressesKey as CNKeyDescriptor
+        ]
+
+        do {
+            let contact = try store.unifiedContact(withIdentifier: entry.contactID, keysToFetch: keys)
+            guard let mutable = contact.mutableCopy() as? CNMutableContact else {
+                return (false, "Kontakt konnte nicht bearbeitet werden.")
+            }
+
+            let saveRequest = CNSaveRequest()
+            let remainingPhones = mutable.phoneNumbers.filter {
+                Self.normalizePhone($0.value.stringValue) != entry.normalizedDigits
+            }
+
+            let msg: String
+            if remainingPhones.isEmpty && mutable.emailAddresses.isEmpty {
+                saveRequest.delete(mutable)
+                msg = "Veralteter Kontakt (\(entry.rawNumber)) gelöscht."
+            } else {
+                mutable.phoneNumbers = remainingPhones
+                saveRequest.update(mutable)
+                msg = "Alte Nummer \(entry.rawNumber) entfernt."
+            }
+
+            try store.execute(saveRequest)
+
+            // Update local state cleanly
+            invalidNumbers.removeAll { $0.id == entry.id }
+            numberConflicts = numberConflicts.compactMap { conflict in
+                let remaining = conflict.entries.filter { $0.id != entry.id }
+                guard remaining.count >= 2 else { return nil }
+                return ContactNumberConflict(
+                    id: conflict.id,
+                    displayName: conflict.displayName,
+                    reason: conflict.reason,
+                    entries: remaining
+                )
+            }
+
+            CleanerHaptics.success()
+            return (true, msg)
+        } catch {
+            statusMessage = "Fehler beim Entfernen: \(error.localizedDescription)"
+            return (false, "Entfernen fehlgeschlagen.")
+        }
+    }
+
     func mergeDuplicateGroup(_ group: ContactDuplicateGroup) async -> Bool {
         guard group.contacts.count >= 2 else { return false }
 
@@ -212,7 +339,6 @@ final class ContactsCleanerService: ObservableObject {
         }
     }
 
-    /// Safely deletes an incomplete contact.
     func deleteIncompleteContact(_ record: ContactRecord) async -> Bool {
         let keys: [CNKeyDescriptor] = [CNContactIdentifierKey as CNKeyDescriptor]
         do {
@@ -232,6 +358,8 @@ final class ContactsCleanerService: ObservableObject {
         }
     }
 
+    // MARK: - Phone Normalization & Validation Helpers
+
     private nonisolated static func normalizePhone(_ raw: String) -> String {
         var digits = raw.filter(\.isNumber)
         if digits.hasPrefix("0049") {
@@ -240,6 +368,60 @@ final class ContactsCleanerService: ObservableObject {
             digits = "0" + String(digits.dropFirst(2))
         }
         return digits
+    }
+
+    private nonisolated static func toInternationalDigits(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digits = trimmed.filter(\.isNumber)
+        if trimmed.hasPrefix("+") {
+            return digits
+        }
+        if digits.hasPrefix("00") {
+            return String(digits.dropFirst(2))
+        }
+        if digits.hasPrefix("0") && digits.count >= 7 {
+            // Default German country code (+49) for local 0xxx numbers
+            return "49" + String(digits.dropFirst(1))
+        }
+        return digits
+    }
+
+    private nonisolated static func isLikelyMobileNumber(normalized: String) -> Bool {
+        if normalized.hasPrefix("015") || normalized.hasPrefix("016") || normalized.hasPrefix("017") {
+            return true
+        }
+        if normalized.hasPrefix("4915") || normalized.hasPrefix("4916") || normalized.hasPrefix("4917") {
+            return true
+        }
+        // Austrian/Swiss mobile prefixes
+        if normalized.hasPrefix("436") || normalized.hasPrefix("417") {
+            return true
+        }
+        return false
+    }
+
+    private nonisolated static func validatePhone(raw: String, normalized: String) -> (isValid: Bool, hint: String?) {
+        // Emergency / short service codes (110, 112, 116117 etc.) are valid
+        if normalized == "110" || normalized == "112" || normalized == "116117" {
+            return (true, nil)
+        }
+        if normalized.count < 7 {
+            return (false, "Zu kurz (\(normalized.count) Ziffern) — wahrscheinlich unvollständig")
+        }
+        if normalized.count > 16 {
+            return (false, "Zu lang (\(normalized.count) Ziffern) — fehlerhaftes Format")
+        }
+        // Repeated single digit placeholder (e.g. 0000000, 11111111)
+        let uniqueChars = Set(normalized)
+        if uniqueChars.count <= 2 && normalized.count >= 7 {
+            return (false, "Verdächtige Platzhalter-Nummer")
+        }
+        if normalized.hasPrefix("015") || normalized.hasPrefix("016") || normalized.hasPrefix("017") {
+            if normalized.count < 10 || normalized.count > 13 {
+                return (false, "Ungewöhnliche Länge für deutsche Handynummer")
+            }
+        }
+        return (true, nil)
     }
 
     private nonisolated static func dedupeRecords(_ records: [ContactRecord]) -> [ContactRecord] {

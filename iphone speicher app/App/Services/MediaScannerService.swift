@@ -10,6 +10,7 @@ private struct MediaScanBundle {
     let allPhotos: [MediaItem]
     let allVideos: [MediaItem]
     let largeVideos: [MediaItem]
+    let tempPhotos: [MediaItem]
     let lockscreens: [MediaItem]
     let exactDuplicates: [MediaGroup]
     let similarGroups: [MediaGroup]
@@ -34,6 +35,7 @@ final class MediaScannerService: ObservableObject {
 
     // MARK: - Scan Results
 
+    @Published private(set) var tempPhotoItems: [MediaItem] = []
     @Published private(set) var lockscreenItems: [MediaItem] = []
     @Published private(set) var allVideos: [MediaItem] = []
     @Published private(set) var largeVideos: [MediaItem] = []
@@ -44,12 +46,12 @@ final class MediaScannerService: ObservableObject {
     @Published private(set) var liveAndRawItems: [MediaItem] = []
     @Published private(set) var allPhotoItems: [MediaItem] = []
 
-    // Internal lookup table for fast deletion & swipe trays
     private var itemsByID: [String: MediaItem] = [:]
     private var activeScanTask: Task<Void, Never>?
 
     // MARK: - Computed Summaries
 
+    var tempPhotosBytes: Int64 { tempPhotoItems.reduce(Int64(0)) { $0 + $1.fileSize } }
     var lockscreenBytes: Int64 { lockscreenItems.reduce(Int64(0)) { $0 + $1.fileSize } }
     var largeVideosBytes: Int64 { largeVideos.reduce(Int64(0)) { $0 + $1.fileSize } }
     var exactDuplicatesReclaimableBytes: Int64 { exactDuplicateGroups.reduce(Int64(0)) { $0 + $1.reclaimableBytes } }
@@ -77,6 +79,7 @@ final class MediaScannerService: ObservableObject {
             }
         }
 
+        tempPhotoItems.forEach(add)
         lockscreenItems.forEach(add)
         for group in exactDuplicateGroups {
             group.items.filter { $0.id != group.bestItemID }.forEach(add)
@@ -87,7 +90,6 @@ final class MediaScannerService: ObservableObject {
         blurryDarkItems.forEach(add)
         screenshotItems.forEach(add)
         largeVideos.forEach(add)
-        // Live & RAW savings estimated at ~55% (converting rather than deleting whole photo)
         for item in liveAndRawItems where !counted.contains(item.id) {
             total += Int64(Double(item.fileSize) * 0.55)
         }
@@ -96,6 +98,7 @@ final class MediaScannerService: ObservableObject {
 
     func count(for category: CleanCategory) -> Int {
         switch category {
+        case .tempPhotos: return tempPhotoItems.count
         case .lockscreen: return lockscreenItems.count
         case .largeVideos: return largeVideos.count
         case .exactDuplicates: return exactDuplicatesRemovableCount
@@ -108,6 +111,7 @@ final class MediaScannerService: ObservableObject {
 
     func bytes(for category: CleanCategory) -> Int64 {
         switch category {
+        case .tempPhotos: return tempPhotosBytes
         case .lockscreen: return lockscreenBytes
         case .largeVideos: return largeVideosBytes
         case .exactDuplicates: return exactDuplicatesReclaimableBytes
@@ -144,12 +148,20 @@ final class MediaScannerService: ObservableObject {
         activeScanTask?.cancel()
 
         let thoroughLockscreen = settings.thoroughLockscreenScan
+        let blurSensitivity = settings.blurSensitivity
         let minLargeVideoBytes = Int64(settings.minLargeVideoMB) * 1_000_000
         let minLongVideoSeconds = TimeInterval(settings.minLongVideoMinutes * 60)
 
         isScanning = true
         scanProgress = 0.02
         scanPhaseLabel = "Mediathek wird geladen…"
+
+        let onProgress: @Sendable (Double, String) -> Void = { [weak self] progress, label in
+            Task { @MainActor in
+                self?.scanProgress = progress
+                self?.scanPhaseLabel = label
+            }
+        }
 
         activeScanTask = Task { [weak self] in
             guard let self else { return }
@@ -162,17 +174,11 @@ final class MediaScannerService: ObservableObject {
                 }
             }
 
-            let onProgress: @Sendable (Double, String) -> Void = { [weak self] progress, label in
-                Task { @MainActor in
-                    self?.scanProgress = progress
-                    self?.scanPhaseLabel = label
-                }
-            }
-
             let output = await Task.detached(priority: .userInitiated) { () -> MediaScanBundle? in
                 guard !Task.isCancelled else { return nil }
                 return MediaScannerService.performFullLibraryScan(
                     thoroughLockscreen: thoroughLockscreen,
+                    blurSensitivity: blurSensitivity,
                     minLargeVideoBytes: minLargeVideoBytes,
                     minLongVideoSeconds: minLongVideoSeconds,
                     progressCallback: onProgress
@@ -180,7 +186,7 @@ final class MediaScannerService: ObservableObject {
             }.value
 
             guard !Task.isCancelled, let bundle = output else {
-                isScanning = false
+                self.isScanning = false
                 return
             }
 
@@ -188,6 +194,7 @@ final class MediaScannerService: ObservableObject {
             self.allPhotoItems = bundle.allPhotos
             self.allVideos = bundle.allVideos
             self.largeVideos = bundle.largeVideos
+            self.tempPhotoItems = bundle.tempPhotos
             self.lockscreenItems = bundle.lockscreens
             self.exactDuplicateGroups = bundle.exactDuplicates
             self.similarPhotoGroups = bundle.similarGroups
@@ -213,7 +220,6 @@ final class MediaScannerService: ObservableObject {
 
     // MARK: - Deletion & Conversion
 
-    /// Safely deletes selected PHAssets via Apple's native confirmation sheet and updates all categories.
     func deleteItems(ids: Set<String>, storageMonitor: StorageMonitorService) async -> (deletedCount: Int, freedBytes: Int64, errorMessage: String?) {
         let targets = ids.compactMap { itemsByID[$0] }
         guard !targets.isEmpty else { return (0, 0, nil) }
@@ -231,7 +237,6 @@ final class MediaScannerService: ObservableObject {
             CleanerHaptics.success()
             return (targets.count, expectedBytes, nil)
         } catch {
-            // User pressed Cancel on iOS delete confirmation dialog or system refused
             let nsErr = error as NSError
             if nsErr.code == 3072 || nsErr.localizedDescription.lowercased().contains("cancel") {
                 return (0, 0, nil)
@@ -240,8 +245,6 @@ final class MediaScannerService: ObservableObject {
         }
     }
 
-    /// Converts a Live Photo into a lightweight still image while preserving date & location,
-    /// then deletes the heavy Live Photo original (via iOS confirmation).
     func convertLivePhotoToStill(_ item: MediaItem, storageMonitor: StorageMonitorService) async -> (savedBytes: Int64, errorMessage: String?) {
         guard item.isLivePhoto else { return (0, "Kein Live Photo") }
 
@@ -262,7 +265,6 @@ final class MediaScannerService: ObservableObject {
         }
 
         do {
-            // Step 1: Save clean still copy with original metadata
             try await PHPhotoLibrary.shared().performChanges {
                 let req = PHAssetCreationRequest.forAsset()
                 req.addResource(with: .photo, data: jpegData, options: nil)
@@ -270,7 +272,6 @@ final class MediaScannerService: ObservableObject {
                 req.location = item.asset.location
             }
 
-            // Step 2: Ask user to delete the heavy Live Photo original
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetChangeRequest.deleteAssets([item.asset] as NSArray)
             }
@@ -292,6 +293,7 @@ final class MediaScannerService: ObservableObject {
     private func removeDeletedIDsFromState(_ ids: Set<String>) {
         for id in ids { itemsByID.removeValue(forKey: id) }
 
+        tempPhotoItems.removeAll { ids.contains($0.id) }
         lockscreenItems.removeAll { ids.contains($0.id) }
         allVideos.removeAll { ids.contains($0.id) }
         largeVideos.removeAll { ids.contains($0.id) }
@@ -319,6 +321,7 @@ final class MediaScannerService: ObservableObject {
 
     private nonisolated static func performFullLibraryScan(
         thoroughLockscreen: Bool,
+        blurSensitivity: BlurSensitivity,
         minLargeVideoBytes: Int64,
         minLongVideoSeconds: TimeInterval,
         progressCallback: @escaping @Sendable (Double, String) -> Void
@@ -339,8 +342,8 @@ final class MediaScannerService: ObservableObject {
         allPhotos.reserveCapacity(min(totalCount, 4000))
         lookup.reserveCapacity(totalCount)
 
-        // PHASE 1: Fast Metadata Indexing (0% -> 26%)
-        progressCallback(0.05, "Indexiere \(totalCount) Medien…")
+        // PHASE 1: Fast Metadata Indexing (0% -> 18%)
+        progressCallback(0.04, "Indexiere \(totalCount) Medien…")
 
         for idx in 0..<totalCount {
             if Task.isCancelled { break }
@@ -400,13 +403,12 @@ final class MediaScannerService: ObservableObject {
                 }
             }
 
-            if idx % 120 == 0 && totalCount > 0 {
-                let frac = 0.05 + (Double(idx) / Double(totalCount)) * 0.21
+            if idx % 140 == 0 && totalCount > 0 {
+                let frac = 0.04 + (Double(idx) / Double(totalCount)) * 0.14
                 progressCallback(frac, "Indexiere Medien (\(idx)/\(totalCount))…")
             }
         }
 
-        // Sort videos largest first
         allVideos.sort { $0.fileSize > $1.fileSize }
         largeVideos.sort { $0.fileSize > $1.fileSize }
         liveAndRaw.sort { $0.fileSize > $1.fileSize }
@@ -418,21 +420,21 @@ final class MediaScannerService: ObservableObject {
         syncThumbOptions.resizeMode = .fast
         syncThumbOptions.isNetworkAccessAllowed = false
 
-        // PHASE 2: Lockscreen Screenshot Detection (26% -> 50%)
-        var detectedLockscreens: [MediaItem] = []
-        let lockCandidatesCap = Array(lockscreenCandidates.prefix(650))
-        if !lockCandidatesCap.isEmpty {
-            progressCallback(0.28, "Prüfe \(lockCandidatesCap.count) Kandidaten auf Sperrbildschirme…")
-            let ocrOptions = PHImageRequestOptions()
-            ocrOptions.isSynchronous = true
-            ocrOptions.deliveryMode = .highQualityFormat
-            ocrOptions.resizeMode = .exact
-            ocrOptions.isNetworkAccessAllowed = false
+        let ocrOptions = PHImageRequestOptions()
+        ocrOptions.isSynchronous = true
+        ocrOptions.deliveryMode = .highQualityFormat
+        ocrOptions.resizeMode = .exact
+        ocrOptions.isNetworkAccessAllowed = false
 
+        // PHASE 2: Lockscreen Screenshot Detection (18% -> 34%)
+        var detectedLockscreens: [MediaItem] = []
+        let lockCandidatesCap = Array(lockscreenCandidates.prefix(550))
+        if !lockCandidatesCap.isEmpty {
+            progressCallback(0.19, "Prüfe \(lockCandidatesCap.count) Sperrbildschirm-Kandidaten…")
             for (idx, candidateItem) in lockCandidatesCap.enumerated() {
                 if Task.isCancelled { break }
                 var candidate = candidateItem
-                var matchedLockscreen = false
+                var matched = false
                 autoreleasepool {
                     if let cg = loadThumbnailCGImage(
                         for: candidate.asset,
@@ -448,27 +450,78 @@ final class MediaScannerService: ObservableObject {
                             candidate.lockscreenConfidence = result.confidence
                             candidate.lockscreenReasons = result.reasons
                             candidate.badgeText = result.reasons.first ?? "Sperrbildschirm"
-                            matchedLockscreen = true
+                            candidate.tempPhotoKind = .lockscreen
+                            candidate.tempPhotoReason = "Sperrbildschirm-Foto"
+                            candidate.tempConfidence = result.confidence
+                            matched = true
                         }
                     }
                 }
-                if matchedLockscreen {
+                if matched {
                     detectedLockscreens.append(candidate)
                     lookup[candidate.id] = candidate
                 }
                 if idx % 10 == 0 {
-                    let frac = 0.28 + (Double(idx) / Double(max(1, lockCandidatesCap.count))) * 0.22
+                    let frac = 0.19 + (Double(idx) / Double(max(1, lockCandidatesCap.count))) * 0.15
                     progressCallback(frac, "Sperrbildschirme prüfen (\(idx + 1)/\(lockCandidatesCap.count))…")
                 }
             }
         }
 
-        // Remove confirmed lockscreens from general screenshots list so they stay cleanly organized
         let lockscreenIDSet = Set(detectedLockscreens.map(\.id))
+
+        // PHASE 3: Smart AI Temp-Photos Scanner (34% -> 58%)
+        // Detects Tickets/QR, Photographed TV/Monitors, Homescreens, Receipts/Whiteboards, Quick Snaps!
+        var detectedTempPhotos: [MediaItem] = detectedLockscreens
+        var tempIDSet = lockscreenIDSet
+
+        let tempCandidates = Array(allPhotos.filter { !$0.isFavorite && !lockscreenIDSet.contains($0.id) }.prefix(550))
+        if !tempCandidates.isEmpty {
+            progressCallback(0.35, "KI analysiert Temp-Fotos (Tickets, TV, Homescreens)…")
+            for (idx, photoItem) in tempCandidates.enumerated() {
+                if Task.isCancelled { break }
+                var item = photoItem
+                var tempResult: TempPhotoAnalysis? = nil
+
+                autoreleasepool {
+                    if let cg = loadThumbnailCGImage(
+                        for: item.asset,
+                        targetSize: CGSize(width: 420, height: 420),
+                        manager: imageManager,
+                        options: syncThumbOptions
+                    ) {
+                        tempResult = TempPhotoDetector.analyze(
+                            cgImage: cg,
+                            isScreenshot: item.isScreenshot,
+                            pixelWidth: item.pixelWidth,
+                            pixelHeight: item.pixelHeight,
+                            isAlreadyLockscreen: false
+                        )
+                    }
+                }
+
+                if let res = tempResult, res.isTemp {
+                    item.tempPhotoKind = res.kind
+                    item.tempPhotoReason = res.reason
+                    item.tempConfidence = res.confidence
+                    item.badgeText = res.reason
+                    detectedTempPhotos.append(item)
+                    tempIDSet.insert(item.id)
+                    lookup[item.id] = item
+                }
+
+                if idx % 12 == 0 {
+                    let frac = 0.35 + (Double(idx) / Double(max(1, tempCandidates.count))) * 0.23
+                    progressCallback(frac, "KI prüft Temp-Fotos (\(idx + 1)/\(tempCandidates.count))…")
+                }
+            }
+        }
+
+        // Remove confirmed lockscreens from general screenshots list
         let pureScreenshots = screenshots.filter { !lockscreenIDSet.contains($0.id) }
 
-        // PHASE 3: Exact Duplicate Detection (50% -> 68%)
-        progressCallback(0.52, "Suche exakte Duplikate…")
+        // PHASE 4: Exact Duplicate Detection (58% -> 71%)
+        progressCallback(0.59, "Suche exakte Duplikate…")
         let exactDuplicates = findExactDuplicates(
             photos: allPhotos,
             videos: allVideos,
@@ -476,27 +529,28 @@ final class MediaScannerService: ObservableObject {
             options: syncThumbOptions
         )
 
-        // PHASE 4: Similar Photo Series + Best Shot Selection (68% -> 86%)
-        progressCallback(0.70, "Analysiere ähnliche Fotoserien…")
+        // PHASE 5: Similar Photo Series + Best Shot Selection (71% -> 85%)
+        progressCallback(0.72, "Analysiere ähnliche Fotoserien…")
         let exactDupIDs = Set(exactDuplicates.flatMap { $0.items.map(\.id) })
         let similarGroups = findSimilarPhotoGroups(
             photos: allPhotos.filter { !$0.isScreenshot && !lockscreenIDSet.contains($0.id) && !exactDupIDs.contains($0.id) },
             manager: imageManager,
             options: syncThumbOptions,
             progressCallback: { sub in
-                progressCallback(0.70 + sub * 0.16, "Vergleiche ähnliche Fotos…")
+                progressCallback(0.72 + sub * 0.13, "Vergleiche ähnliche Fotos…")
             }
         )
 
-        // PHASE 5: Blurry & Dark Pocket Photos (86% -> 99%)
-        progressCallback(0.87, "Prüfe auf unscharfe & dunkle Fotos…")
+        // PHASE 6: Pro Multi-Region Blur & Dark Pocket Detector (85% -> 99%)
+        progressCallback(0.86, "Prüfe echte Unschärfe (ohne Filter-Fehlalarme)…")
         let blurryDark = findBlurryAndDarkPhotos(
-            photos: allPhotos.filter { !$0.isScreenshot && !lockscreenIDSet.contains($0.id) },
+            photos: allPhotos.filter { !$0.isScreenshot && !tempIDSet.contains($0.id) },
+            sensitivity: blurSensitivity,
             manager: imageManager,
             options: syncThumbOptions,
             lookup: &lookup,
             progressCallback: { sub in
-                progressCallback(0.87 + sub * 0.12, "Erkenne unscharfe & schwarze Fotos…")
+                progressCallback(0.86 + sub * 0.13, "Prüfe Schärfe & schwarze Fotos…")
             }
         )
 
@@ -507,6 +561,7 @@ final class MediaScannerService: ObservableObject {
             allPhotos: allPhotos,
             allVideos: allVideos,
             largeVideos: largeVideos,
+            tempPhotos: detectedTempPhotos,
             lockscreens: detectedLockscreens,
             exactDuplicates: exactDuplicates,
             similarGroups: similarGroups,
@@ -526,6 +581,7 @@ final class MediaScannerService: ObservableObject {
         var primaryName = asset.mediaType == .video ? "Video.mov" : "Foto.heic"
 
         let rawExtensions: Set<String> = ["dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2"]
+        let fileSizeSelector = NSSelectorFromString("fileSize")
 
         for res in resources {
             if res.type == .photo || res.type == .video || res.type == .fullSizePhoto || res.type == .fullSizeVideo {
@@ -535,16 +591,15 @@ final class MediaScannerService: ObservableObject {
             if rawExtensions.contains(ext) || res.uniformTypeIdentifier.lowercased().contains("raw") {
                 isRAW = true
             }
-            if res.responds(to: Selector(("fileSize"))),
-               let sizeNum = res.value(forKey: "fileSize") as? Int64, sizeNum > 0 {
-                totalSize += sizeNum
-            } else if res.responds(to: Selector(("fileSize"))),
-                      let sizeObj = res.value(forKey: "fileSize") as? NSNumber, sizeObj.int64Value > 0 {
-                totalSize += sizeObj.int64Value
+            if res.responds(to: fileSizeSelector) {
+                if let sizeNum = res.value(forKey: "fileSize") as? Int64, sizeNum > 0 {
+                    totalSize += sizeNum
+                } else if let sizeObj = res.value(forKey: "fileSize") as? NSNumber, sizeObj.int64Value > 0 {
+                    totalSize += sizeObj.int64Value
+                }
             }
         }
 
-        // Fallback realistic estimate if asset metadata didn't expose fileSize (e.g. uncached iCloud asset)
         if totalSize == 0 {
             if asset.mediaType == .video {
                 let is4K = max(asset.pixelWidth, asset.pixelHeight) >= 3800
@@ -575,7 +630,7 @@ final class MediaScannerService: ObservableObject {
         return resultImage
     }
 
-    // MARK: - Exact Duplicate Detection (Bucket + SHA-256 Pixel Digest)
+    // MARK: - Exact Duplicate Detection
 
     private nonisolated static func findExactDuplicates(
         photos: [MediaItem],
@@ -585,7 +640,6 @@ final class MediaScannerService: ObservableObject {
     ) -> [MediaGroup] {
         var groups: [MediaGroup] = []
 
-        // Group candidate collisions by (isVideo, width, height, quantized fileSize, quantized duration)
         struct BucketKey: Hashable {
             let isVideo: Bool
             let w: Int
@@ -626,7 +680,6 @@ final class MediaScannerService: ObservableObject {
             }
 
             for (digest, matches) in byDigest where matches.count >= 2 {
-                // Keep favorite or oldest original as best
                 let sorted = matches.sorted { a, b in
                     if a.isFavorite != b.isFavorite { return a.isFavorite }
                     return (a.creationDate ?? .distantFuture) < (b.creationDate ?? .distantFuture)
@@ -664,7 +717,6 @@ final class MediaScannerService: ObservableObject {
         }
         ctx.interpolationQuality = .low
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
-        // Quantize to 4-bit bins to tolerate minor color-space conversion variance
         for i in 0..<buffer.count {
             buffer[i] = buffer[i] & 0xF0
         }
@@ -680,7 +732,6 @@ final class MediaScannerService: ObservableObject {
         options: PHImageRequestOptions,
         progressCallback: @escaping (Double) -> Void
     ) -> [MediaGroup] {
-        // Group chronologically within 3-minute bursts so scanning thousands of photos stays super fast
         let dated = photos
             .filter { $0.creationDate != nil }
             .sorted { ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast) }
@@ -709,9 +760,9 @@ final class MediaScannerService: ObservableObject {
 
         let distanceThreshold: Float
         if #available(iOS 17.0, *) {
-            distanceThreshold = 0.44 // Vision Revision 2 normalized scale (0.0..2.0)
+            distanceThreshold = 0.44
         } else {
-            distanceThreshold = 10.5 // Vision Revision 1 scale (0.0..40.0)
+            distanceThreshold = 10.5
         }
 
         var resultGroups: [MediaGroup] = []
@@ -719,14 +770,13 @@ final class MediaScannerService: ObservableObject {
         for (clusterIdx, cluster) in timeClusters.enumerated() {
             if Task.isCancelled { break }
 
-            // Compute Vision FeaturePrint + sharpness score per photo in this time cluster
             var prints: [(item: MediaItem, observation: VNFeaturePrintObservation, sharpness: Double)] = []
 
             for item in cluster.prefix(24) {
                 autoreleasepool {
                     guard let cg = loadThumbnailCGImage(
                         for: item.asset,
-                        targetSize: CGSize(width: 240, height: 240),
+                        targetSize: CGSize(width: 256, height: 256),
                         manager: manager,
                         options: options
                     ) else { return }
@@ -741,13 +791,17 @@ final class MediaScannerService: ObservableObject {
                     let handler = VNImageRequestHandler(cgImage: cg, options: [:])
                     if (try? handler.perform([request])) != nil,
                        let obs = request.results?.first as? VNFeaturePrintObservation {
-                        let metrics = computeImageMetrics(cgImage: cg)
-                        prints.append((item, obs, metrics.laplacianVariance))
+                        let blurInfo = BlurQualityAnalyzer.analyze(
+                            cgImage: cg,
+                            pixelWidth: item.pixelWidth,
+                            pixelHeight: item.pixelHeight,
+                            checkBlurFlag: false
+                        )
+                        prints.append((item, obs, blurInfo.peakPatchLaplacian))
                     }
                 }
             }
 
-            // Greedy grouping by visual distance
             var visited = Set<Int>()
             for i in 0..<prints.count {
                 if visited.contains(i) { continue }
@@ -764,7 +818,6 @@ final class MediaScannerService: ObservableObject {
                 }
 
                 if groupEntries.count >= 2 {
-                    // Pick Best Shot: Favorites win first, otherwise highest sharpness + resolution
                     let scored: [MediaItem] = groupEntries.map { entry in
                         var updated = entry.item
                         let favBoost = updated.isFavorite ? 100_000.0 : 0.0
@@ -793,111 +846,60 @@ final class MediaScannerService: ObservableObject {
         return resultGroups.sorted { $0.reclaimableBytes > $1.reclaimableBytes }
     }
 
-    // MARK: - Blurry & Dark ("Hosentaschen") Photo Detection
+    // MARK: - Pro Multi-Region Blurry & Dark Pocket Photo Detection
 
     private nonisolated static func findBlurryAndDarkPhotos(
         photos: [MediaItem],
+        sensitivity: BlurSensitivity,
         manager: PHCachingImageManager,
         options: PHImageRequestOptions,
         lookup: inout [String: MediaItem],
         progressCallback: @escaping (Double) -> Void
     ) -> [MediaItem] {
         var flagged: [MediaItem] = []
-        let sampleCap = Array(photos.prefix(800))
+        let sampleCap = Array(photos.prefix(650))
         guard !sampleCap.isEmpty else { return [] }
 
         for (idx, photoItem) in sampleCap.enumerated() {
             if Task.isCancelled { break }
-            // Never flag favorited images as junk blur
             if photoItem.isFavorite { continue }
 
             var item = photoItem
-            var flaggedBadge: String? = nil
+            var analysisResult: BlurAnalysisResult? = nil
 
             autoreleasepool {
                 guard let cg = loadThumbnailCGImage(
                     for: item.asset,
-                    targetSize: CGSize(width: 160, height: 160),
+                    targetSize: CGSize(width: 280, height: 280),
                     manager: manager,
                     options: options
                 ) else { return }
 
-                let metrics = computeImageMetrics(cgImage: cg)
-
-                if metrics.meanLuminance < 16.0 && metrics.stdDevLuminance < 15.0 {
-                    flaggedBadge = "Dunkel / Tasche"
-                } else if metrics.laplacianVariance < 38.0 && metrics.stdDevLuminance > 14.0 {
-                    flaggedBadge = "Unscharf"
+                let res = BlurQualityAnalyzer.analyze(
+                    cgImage: cg,
+                    pixelWidth: item.pixelWidth,
+                    pixelHeight: item.pixelHeight,
+                    sensitivity: sensitivity,
+                    checkBlurFlag: true
+                )
+                if res.isDarkPocket || res.isTrulyBlurry {
+                    analysisResult = res
                 }
             }
 
-            if let badge = flaggedBadge {
-                item.badgeText = badge
+            if let res = analysisResult {
+                item.blurScore = res.sharpnessScore
+                item.badgeText = res.badgeText
                 flagged.append(item)
                 lookup[item.id] = item
             }
 
-            if idx % 40 == 0 {
+            if idx % 25 == 0 {
                 progressCallback(Double(idx + 1) / Double(sampleCap.count))
             }
         }
 
-        return flagged.sorted { $0.fileSize > $1.fileSize }
-    }
-
-    private nonisolated static func computeImageMetrics(cgImage: CGImage) -> (meanLuminance: Double, stdDevLuminance: Double, laplacianVariance: Double) {
-        let w = 128
-        let h = 128
-        var gray = [UInt8](repeating: 0, count: w * h)
-
-        guard let ctx = CGContext(
-            data: &gray,
-            width: w,
-            height: h,
-            bitsPerComponent: 8,
-            bytesPerRow: w,
-            space: CGColorSpaceCreateDeviceGray(),
-            bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ) else {
-            return (128, 50, 200)
-        }
-
-        ctx.interpolationQuality = .medium
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
-
-        // Mean & StdDev of Luminance
-        var sum = 0.0
-        var sqSum = 0.0
-        let count = Double(w * h)
-        for v in gray {
-            let d = Double(v)
-            sum += d
-            sqSum += d * d
-        }
-        let mean = sum / count
-        let stdDev = sqrt(max(0.0, (sqSum / count) - mean * mean))
-
-        // 4-neighbor Laplacian variance for sharpness
-        var lapSum = 0.0
-        var lapSqSum = 0.0
-        let innerCount = Double((w - 2) * (h - 2))
-
-        for y in 1..<(h - 1) {
-            let row = y * w
-            for x in 1..<(w - 1) {
-                let c = Int(gray[row + x])
-                let up = Int(gray[row - w + x])
-                let down = Int(gray[row + w + x])
-                let left = Int(gray[row + x - 1])
-                let right = Int(gray[row + x + 1])
-                let lap = Double(4 * c - up - down - left - right)
-                lapSum += lap
-                lapSqSum += lap * lap
-            }
-        }
-        let lapMean = lapSum / innerCount
-        let lapVar = max(0.0, (lapSqSum / innerCount) - lapMean * lapMean)
-
-        return (mean, stdDev, lapVar)
+        // Sort worst sharpness first so the most obviously ruined photos appear at top!
+        return flagged.sorted { ($0.blurScore ?? 50) < ($1.blurScore ?? 50) }
     }
 }
