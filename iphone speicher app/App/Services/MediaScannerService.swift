@@ -5,6 +5,20 @@ import Photos
 import UIKit
 import Vision
 
+private struct MediaScanBundle {
+    let totalAssets: Int
+    let allPhotos: [MediaItem]
+    let allVideos: [MediaItem]
+    let largeVideos: [MediaItem]
+    let lockscreens: [MediaItem]
+    let exactDuplicates: [MediaGroup]
+    let similarGroups: [MediaGroup]
+    let screenshots: [MediaItem]
+    let blurryDark: [MediaItem]
+    let liveAndRaw: [MediaItem]
+    let lookup: [String: MediaItem]
+}
+
 @MainActor
 final class MediaScannerService: ObservableObject {
 
@@ -36,13 +50,13 @@ final class MediaScannerService: ObservableObject {
 
     // MARK: - Computed Summaries
 
-    var lockscreenBytes: Int64 { lockscreenItems.reduce(0) { $0 + $1.fileSize } }
-    var largeVideosBytes: Int64 { largeVideos.reduce(0) { $0 + $1.fileSize } }
-    var exactDuplicatesReclaimableBytes: Int64 { exactDuplicateGroups.reduce(0) { $0 + $1.reclaimableBytes } }
-    var similarReclaimableBytes: Int64 { similarPhotoGroups.reduce(0) { $0 + $1.reclaimableBytes } }
-    var screenshotsBytes: Int64 { screenshotItems.reduce(0) { $0 + $1.fileSize } }
-    var blurryDarkBytes: Int64 { blurryDarkItems.reduce(0) { $0 + $1.fileSize } }
-    var liveAndRawBytes: Int64 { liveAndRawItems.reduce(0) { $0 + $1.fileSize } }
+    var lockscreenBytes: Int64 { lockscreenItems.reduce(Int64(0)) { $0 + $1.fileSize } }
+    var largeVideosBytes: Int64 { largeVideos.reduce(Int64(0)) { $0 + $1.fileSize } }
+    var exactDuplicatesReclaimableBytes: Int64 { exactDuplicateGroups.reduce(Int64(0)) { $0 + $1.reclaimableBytes } }
+    var similarReclaimableBytes: Int64 { similarPhotoGroups.reduce(Int64(0)) { $0 + $1.reclaimableBytes } }
+    var screenshotsBytes: Int64 { screenshotItems.reduce(Int64(0)) { $0 + $1.fileSize } }
+    var blurryDarkBytes: Int64 { blurryDarkItems.reduce(Int64(0)) { $0 + $1.fileSize } }
+    var liveAndRawBytes: Int64 { liveAndRawItems.reduce(Int64(0)) { $0 + $1.fileSize } }
 
     var exactDuplicatesRemovableCount: Int {
         exactDuplicateGroups.reduce(0) { $0 + max(0, $1.items.count - 1) }
@@ -147,7 +161,7 @@ final class MediaScannerService: ObservableObject {
                 }
             }
 
-            let output = await Task.detached(priority: .userInitiated) { [weak self] () -> ScanBundle? in
+            let output = await Task.detached(priority: .userInitiated) { [weak self] () -> MediaScanBundle? in
                 guard !Task.isCancelled else { return nil }
                 return Self.performFullLibraryScan(
                     thoroughLockscreen: thoroughLockscreen,
@@ -202,7 +216,7 @@ final class MediaScannerService: ObservableObject {
         guard !targets.isEmpty else { return (0, 0, nil) }
 
         let assetsToDelete = targets.map(\.asset)
-        let expectedBytes = targets.reduce(0) { $0 + $1.fileSize }
+        let expectedBytes = targets.reduce(Int64(0)) { $0 + $1.fileSize }
 
         do {
             try await PHPhotoLibrary.shared().performChanges {
@@ -300,26 +314,12 @@ final class MediaScannerService: ObservableObject {
 
     // MARK: - Background Scanning Engine
 
-    private struct ScanBundle {
-        let totalAssets: Int
-        let allPhotos: [MediaItem]
-        let allVideos: [MediaItem]
-        let largeVideos: [MediaItem]
-        let lockscreens: [MediaItem]
-        let exactDuplicates: [MediaGroup]
-        let similarGroups: [MediaGroup]
-        let screenshots: [MediaItem]
-        let blurryDark: [MediaItem]
-        let liveAndRaw: [MediaItem]
-        let lookup: [String: MediaItem]
-    }
-
     private nonisolated static func performFullLibraryScan(
         thoroughLockscreen: Bool,
         minLargeVideoBytes: Int64,
         minLongVideoSeconds: TimeInterval,
         progressCallback: @escaping @Sendable (Double, String) -> Void
-    ) -> ScanBundle {
+    ) -> MediaScanBundle {
         let fetchOptions = PHFetchOptions()
         fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         let fetchResult = PHAsset.fetchAssets(with: fetchOptions)
@@ -499,7 +499,7 @@ final class MediaScannerService: ObservableObject {
 
         progressCallback(1.0, "Fertig!")
 
-        return ScanBundle(
+        return MediaScanBundle(
             totalAssets: totalCount,
             allPhotos: allPhotos,
             allVideos: allVideos,

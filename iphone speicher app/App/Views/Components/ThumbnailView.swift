@@ -8,6 +8,7 @@ struct AssetThumbnailView: View {
     var targetSize: CGSize = CGSize(width: 260, height: 260)
     var contentMode: ContentMode = .fill
 
+    @Environment(\.displayScale) private var displayScale
     @State private var image: UIImage? = nil
     @State private var requestID: PHImageRequestID = PHInvalidImageRequestID
 
@@ -40,7 +41,7 @@ struct AssetThumbnailView: View {
     }
 
     private func loadThumbnail() {
-        let scale = UIScreen.main.scale
+        let scale = max(1.0, displayScale)
         let pixelSize = CGSize(
             width: targetSize.width * scale,
             height: targetSize.height * scale

@@ -19,7 +19,7 @@ struct MediaHubView: View {
     ]
 
     private var selectedTotalBytes: Int64 {
-        selectedIDs.reduce(0) { sum, id in
+        selectedIDs.reduce(Int64(0)) { sum, id in
             sum + (scanner.item(for: id)?.fileSize ?? 0)
         }
     }
@@ -510,7 +510,7 @@ struct MediaHubView: View {
                 .padding(.horizontal, 16)
             } else {
                 LazyVStack(spacing: 10) {
-                    ForEach(scanner.liveAndRawItems.prefix(150)) { item in
+                    ForEach(Array(scanner.liveAndRawItems.prefix(150))) { item in
                         let isSelected = selectedIDs.contains(item.id)
                         StudioCard(padding: 12, cornerRadius: 18) {
                             HStack(spacing: 12) {

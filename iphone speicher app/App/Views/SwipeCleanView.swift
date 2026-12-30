@@ -72,7 +72,7 @@ struct SwipeCleanView: View {
     }
 
     private var trashTrayBytes: Int64 {
-        trashTrayItems.reduce(0) { $0 + $1.fileSize }
+        trashTrayItems.reduce(Int64(0)) { $0 + $1.fileSize }
     }
 
     var body: some View {

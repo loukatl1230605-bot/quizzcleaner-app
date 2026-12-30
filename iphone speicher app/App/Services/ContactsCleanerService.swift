@@ -235,9 +235,9 @@ final class ContactsCleanerService: ObservableObject {
     private nonisolated static func normalizePhone(_ raw: String) -> String {
         var digits = raw.filter(\.isNumber)
         if digits.hasPrefix("0049") {
-            digits = "0" + digits.dropFirst(4)
+            digits = "0" + String(digits.dropFirst(4))
         } else if digits.hasPrefix("49") && digits.count > 10 {
-            digits = "0" + digits.dropFirst(2)
+            digits = "0" + String(digits.dropFirst(2))
         }
         return digits
     }

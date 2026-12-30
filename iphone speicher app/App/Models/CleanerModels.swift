@@ -152,11 +152,11 @@ struct MediaGroup: Identifiable {
     let items: [MediaItem]
 
     var totalBytes: Int64 {
-        items.reduce(0) { $0 + $1.fileSize }
+        items.reduce(Int64(0)) { $0 + $1.fileSize }
     }
 
     var reclaimableBytes: Int64 {
-        items.filter { $0.id != bestItemID }.reduce(0) { $0 + $1.fileSize }
+        items.filter { $0.id != bestItemID }.reduce(Int64(0)) { $0 + $1.fileSize }
     }
 
     var duplicateItemIDs: [String] {
@@ -267,6 +267,11 @@ struct ContactDuplicateGroup: Identifiable {
 
 // MARK: - System Storage Checklist Guide
 
+enum SystemChecklistLink {
+    case settings
+    case photos
+}
+
 struct SystemChecklistItem: Identifiable {
     let id: String
     let title: String
@@ -275,12 +280,13 @@ struct SystemChecklistItem: Identifiable {
     let icon: String
     let tint: Color
     let steps: [String]
-    let deepLinkURL: String?
+    let linkType: SystemChecklistLink?
     let deepLinkLabel: String?
 }
 
 // MARK: - Persistent App Settings
 
+@MainActor
 final class CleanerSettings: ObservableObject {
     @Published var appearance: AppearancePreference {
         didSet { UserDefaults.standard.set(appearance.rawValue, forKey: Keys.appearance) }

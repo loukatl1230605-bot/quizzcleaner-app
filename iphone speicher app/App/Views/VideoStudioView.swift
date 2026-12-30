@@ -71,7 +71,7 @@ struct VideoStudioView: View {
                 }
 
                 HStack {
-                    let sumBytes = filteredVideos.reduce(0) { $0 + $1.fileSize }
+                    let sumBytes = filteredVideos.reduce(Int64(0)) { $0 + $1.fileSize }
                     Text("\(filteredVideos.count) Videos • \(CleanerFormat.bytes(sumBytes))")
                         .font(.system(size: 13, weight: .semibold, design: .rounded))
                         .foregroundColor(StudioColors.inkSecondary)

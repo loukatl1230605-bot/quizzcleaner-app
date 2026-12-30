@@ -141,9 +141,10 @@ final class VideoCompressorService: ObservableObject {
         }
 
         // Step 3: Run export asynchronously
+        nonisolated(unsafe) let exportSession = session
         let status: AVAssetExportSession.Status = await withCheckedContinuation { continuation in
-            session.exportAsynchronously {
-                continuation.resume(returning: session.status)
+            exportSession.exportAsynchronously {
+                continuation.resume(returning: exportSession.status)
             }
         }
 

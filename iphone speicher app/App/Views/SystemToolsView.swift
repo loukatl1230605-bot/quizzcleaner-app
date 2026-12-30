@@ -27,7 +27,7 @@ struct SystemToolsView: View {
                 "Ganz unten stehen Apps, die du monatelang nicht geöffnet hast — tippe auf „App auslagern“ oder „App löschen“.",
                 "Tipp: Aktiviere oben „Unbenutzte Apps auslagern“, damit iOS das künftig automatisch erledigt (deine Daten bleiben dabei erhalten!)."
             ],
-            deepLinkURL: UIApplication.openSettingsURLString,
+            linkType: .settings,
             deepLinkLabel: "iPhone-Einstellungen öffnen"
         ),
         SystemChecklistItem(
@@ -42,7 +42,7 @@ struct SystemToolsView: View {
                 "Entsperre mit Face ID → tippe oben auf „Auswählen“ → unten auf „Alle löschen“.",
                 "Öffne außerdem die Apple Dateien-App → „Zuletzt gelöscht“ und leere auch dort den Papierkorb."
             ],
-            deepLinkURL: "photos-redirect://",
+            linkType: .photos,
             deepLinkLabel: "Fotos-App öffnen"
         ),
         SystemChecklistItem(
@@ -57,7 +57,7 @@ struct SystemToolsView: View {
                 "Öffne den Bereich „Größer als 5 MB“ und „Häufig weitergeleitet“ und entferne alte Clips.",
                 "Telegram: Einstellungen → Daten und Speicher → Speichernutzung → Cache leeren."
             ],
-            deepLinkURL: nil,
+            linkType: nil,
             deepLinkLabel: nil
         ),
         SystemChecklistItem(
@@ -72,7 +72,7 @@ struct SystemToolsView: View {
                 "Spotify / Apple Music: In den Einstellungen den Cache leeren und alte Offline-Alben abwählen.",
                 "YouTube: Unter „Mein Bereich → Downloads“ alte Videos löschen."
             ],
-            deepLinkURL: nil,
+            linkType: nil,
             deepLinkLabel: nil
         ),
         SystemChecklistItem(
@@ -86,7 +86,7 @@ struct SystemToolsView: View {
                 "Öffne Einstellungen → Apps → Safari.",
                 "Tippe auf „Verlauf und Website-Daten löschen“ (oder unter „Erweitert → Website-Daten“ nur große Einzel-Webseiten entfernen)."
             ],
-            deepLinkURL: UIApplication.openSettingsURLString,
+            linkType: .settings,
             deepLinkLabel: "iPhone-Einstellungen öffnen"
         ),
         SystemChecklistItem(
@@ -100,7 +100,7 @@ struct SystemToolsView: View {
                 "Öffne Einstellungen → Allgemein → iPhone-Speicher → Nachrichten.",
                 "Tippe auf „Videos“, „Fotos“ oder „Große Anhänge prüfen“ und lösche nicht mehr benötigte Dateien."
             ],
-            deepLinkURL: UIApplication.openSettingsURLString,
+            linkType: .settings,
             deepLinkLabel: "iPhone-Einstellungen öffnen"
         )
     ]
@@ -287,7 +287,7 @@ struct SystemToolsView: View {
                                 .foregroundColor(StudioColors.inkPrimary)
                                 .padding(.top, 4)
 
-                            ForEach(contactsCleaner.incompleteContacts.prefix(25)) { record in
+                            ForEach(Array(contactsCleaner.incompleteContacts.prefix(25))) { record in
                                 HStack(spacing: 10) {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(record.fullName.isEmpty ? "(Ohne Namen)" : record.fullName)
@@ -410,11 +410,13 @@ struct SystemToolsView: View {
                                 }
                             }
 
-                            if let linkStr = guide.deepLinkURL,
-                               let label = guide.deepLinkLabel,
-                               let url = URL(string: linkStr) {
+                            if let linkType = guide.linkType,
+                               let label = guide.deepLinkLabel {
                                 Button {
-                                    UIApplication.shared.open(url)
+                                    let urlString = linkType == .settings ? UIApplication.openSettingsURLString : "photos-redirect://"
+                                    if let url = URL(string: urlString) {
+                                        UIApplication.shared.open(url)
+                                    }
                                 } label: {
                                     Label(label, systemImage: "arrow.up.forward.app")
                                 }

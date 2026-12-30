@@ -83,6 +83,7 @@ enum StudioColors {
 
 // MARK: - Haptics
 
+@MainActor
 enum CleanerHaptics {
     static func light() { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
     static func medium() { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
