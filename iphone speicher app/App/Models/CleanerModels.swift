@@ -323,9 +323,9 @@ final class CleanerSettings: ObservableObject {
         }
 
         if UserDefaults.standard.object(forKey: Keys.thoroughLockscreen) == nil {
-            self.thoroughLockscreen = true
+            self.thoroughLockscreenScan = true
         } else {
-            self.thoroughLockscreen = UserDefaults.standard.bool(forKey: Keys.thoroughLockscreen)
+            self.thoroughLockscreenScan = UserDefaults.standard.bool(forKey: Keys.thoroughLockscreen)
         }
 
         let mb = UserDefaults.standard.integer(forKey: Keys.minLargeVideoMB)
